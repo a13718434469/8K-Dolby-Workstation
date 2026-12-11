@@ -376,9 +376,10 @@ class Pipeline:
         if cfg.get("master_8k120") and (
                 sorted((cfg["width"], cfg["height"])) != [4320, 7680]
                 or self.rate not in (120, Fraction(120000, 1001))
-                or cfg["color_mode"] != "dv84" or not cfg["require_atmos"]
-                or cfg["audio_mode"] != "atmos_auto"):
-            raise PipelineError("8K120 双杜比母版需要 8K 画布、120 或 120000/1001 fps、Dolby Vision 8.4 和 Atmos")
+                or cfg["color_mode"] != "dv84"
+                or (cfg["audio_mode"], cfg["require_atmos"]) != (
+                    ("copy", False) if cfg.get("master_copy_audio") else ("atmos_auto", True))):
+            raise PipelineError("8K120 母版需要 8K 画布、120 或 120000/1001 fps、Dolby Vision 8.4 和匹配的音轨方案")
         find_tool("ffmpeg")
         find_tool("ffprobe")
         if cfg["interp"]:
@@ -428,7 +429,7 @@ class Pipeline:
         self.audio_stream = audio_streams[0] if audio_streams else None
         self.audio_ordinal = 0
         selected_audio_info = None
-        if cfg.get("master_8k120") and len(audio_streams) > 1:
+        if cfg.get("master_8k120") and cfg["require_atmos"] and len(audio_streams) > 1:
             from consumer_audio import master_joc_ordinal
             from quality import read_audio_probe
             ordinal = master_joc_ordinal(audio_streams)
@@ -1321,7 +1322,7 @@ class Pipeline:
                 report["export"]["picture_plan"] = self.cfg["picture_plan"]
             if self.cfg.get("master_8k120"):
                 report["export"]["master_8k120"] = True
-            for key in ("hdr_remaster", "dolby_analysis", "rpu_final_validation", "atmos_audio", "free_audio", "ai_denoise", "music_sr", "consumer_audio", "video_super_resolution"):
+            for key in ("hdr_remaster", "dolby_analysis", "rpu_final_validation", "atmos_audio", "free_audio", "ai_denoise", "music_sr", "consumer_audio", "video_super_resolution", "cut_protection"):
                 if key == "atmos_audio" and self.cfg["bili_one_click"] and not self.companion_audio:
                     continue
                 if self.manifest.get(key):
@@ -1425,7 +1426,8 @@ class Pipeline:
         planned_picture = cfg.get("bili_one_click") or cfg.get("master_8k120")
         if planned_picture:
             from consumer_picture import cadence_filter
-            cadence = cadence_filter(cfg.get("picture_plan", {}), self.rate, self.info["duration"])
+            cadence = cadence_filter(cfg.get("picture_plan", {}), self.rate, self.info["duration"],
+                                     lock_cuts=self.manifest.get("cut_protection", {}).get("detected_cuts", 0) > 0)
         if sr_rgb:
             cadence = ""  # Input PNGs already carry the complete target cadence.
             filters += "format=gbrp,"
@@ -1457,11 +1459,18 @@ class Pipeline:
                         f"pad={cfg['width']}:{cfg['height']}:(ow-iw)/2:(oh-ih)/2,")
         if after_resize:
             filters += cadence
+        # zscale requires subsampled planes to have whole chroma samples.
+        # Keep an odd-sized native image at full chroma resolution until the
+        # planned resize produces even dimensions, including for 10/12-bit HDR.
+        odd_native = resize_delivery and not sr_rgb and (visual_width % 2 or visual_height % 2)
+        work_format = "yuv444p16le" if odd_native else "yuv420p10le"
+        if odd_native and matrix != "gbr":
+            filters += "format=yuv444p16le,"
         same_color = transfer == out_t and primaries == out_p and matrix == out_m
         self.manifest["hdr_remaster"] = {"active": False, "source_transfer": transfer,
                                         "reason": "HDR 源保持原动态范围" if hdr else "未启用 SDR 高光扩展"}
         if same_color and value_range == "limited":
-            filters += "format=yuv420p10le"
+            filters += f"format={work_format}"
         else:
             filters += (f"zscale=pin={primaries}:tin={transfer}:min={matrix}:rin={value_range}:"
                         f"p={primaries}:t=linear:m=gbr:r=full:npl=100,format=gbrpf32le,")
@@ -1472,11 +1481,13 @@ class Pipeline:
                             "p=bt2020:t=linear:m=gbr:r=full," + self._remaster_filter(transfer))
                 primaries = "bt2020"
             filters += (f"zscale=pin={primaries}:tin=linear:min=gbr:rin=full:"
-                        f"p={out_p}:t={out_t}:m={out_m}:r=limited:npl=100:dither=error_diffusion,format=yuv420p10le")
+                        f"p={out_p}:t={out_t}:m={out_m}:r=limited:npl=100:dither=error_diffusion,format={work_format}")
         self.manifest["hdr_remaster"]["source_transfer_interpretation"] = interpretation
         if resize_delivery:
             w, h = plan.get("active_size") or (cfg["width"], cfg["height"])
             filters += f",zscale=w={w}:h={h}:filter=lanczos,setsar=1"
+            if odd_native:
+                filters += ",format=yuv420p10le"
             if (w, h) != (cfg["width"], cfg["height"]):
                 filters += f",pad={cfg['width']}:{cfg['height']}:(ow-iw)/2:(oh-ih)/2:color=black"
         # Source RPU metadata must never follow regraded/resampled frames into
@@ -1507,6 +1518,10 @@ class Pipeline:
             sr_report = {}
             planned_picture = self.cfg.get("bili_one_click") or self.cfg.get("master_8k120")
             method = self.cfg.get("picture_plan", {}).get("sr_method") if planned_picture else None
+            if self.cfg.get("master_8k120") and self.cfg["picture_plan"]["method"] == "motion_interpolation":
+                from consumer_picture import prepare_cut_guard
+                self.stage("1/6 检测原片切镜时间", 1, 6)
+                self.manifest["cut_protection"] = prepare_cut_guard(self, find_tool("ffmpeg"))
             if method == "anime4k_vulkan":
                 from anime_render import ProfileUnavailable, render
                 self.stage("1/6 AI 超分、补帧与 HDR 制作", 1, 6)

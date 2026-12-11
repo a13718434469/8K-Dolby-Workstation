@@ -50,7 +50,7 @@ def installed_engine(tools):
     return binary, models
 
 
-def source_filter(info, plan, rate):
+def source_filter(info, plan, rate, *, lock_cuts=False):
     """Convert the selected SDR frames to full-range sRGB for the trained model."""
     stream = info["stream"]
     pri = stream.get("color_primaries")
@@ -60,7 +60,10 @@ def source_filter(info, plan, rate):
     matrix = stream.get("color_space")
     matrix = matrix if matrix in ("bt709", "smpte170m", "bt470bg") else "bt709"
     rng = "full" if stream.get("color_range") == "pc" or stream.get("pix_fmt", "").startswith("yuvj") else "limited"
-    return ("setpts=PTS-STARTPTS," + cadence_filter(plan, rate, info["duration"]) +
+    # zimg requires an even canvas for subsampled chroma. Expand chroma on
+    # odd-sized SDR inputs while preserving every luma sample and pixel.
+    chroma = "format=yuv444p," if info["width"] % 2 or info["height"] % 2 else ""
+    return ("setpts=PTS-STARTPTS," + cadence_filter(plan, rate, info["duration"], lock_cuts=lock_cuts) + chroma +
             f"zscale=pin={pri}:tin={trc}:min={matrix}:rin={rng}:p=bt709:t=iec61966-2-1:m=gbr:r=full:npl=100,"
             "format=gbrp,format=rgb24")
 
@@ -169,7 +172,9 @@ def render(job, ffmpeg, tools, encoder_options):
         raise InferenceUnavailable("临时空间不足以处理一批 AI 画面")
     decoder = [ffmpeg, "-nostdin", "-v", "error", "-xerror", "-i", job.cfg["video"],
                "-map", f"0:{job.info['stream']['index']}", "-an", "-sn", "-dn", "-vf",
-               source_filter(job.info, plan, job.rate), "-fps_mode", "passthrough", "-c:v", "png",
+               source_filter(job.info, plan, job.rate,
+                             lock_cuts=job.manifest.get("cut_protection", {}).get("detected_cuts", 0) > 0),
+               "-fps_mode", "passthrough", "-c:v", "png",
                "-compression_level", "1", "-threads", "1", "-f", "image2pipe", "pipe:1"]
     encoder = [ffmpeg, "-nostdin", "-v", "error", "-xerror", "-y", "-framerate", str(job.rate),
                "-f", "image2pipe", "-c:v", "png", "-i", "pipe:0", "-map", "0:v:0",

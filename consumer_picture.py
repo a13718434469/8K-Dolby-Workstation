@@ -149,13 +149,15 @@ def plan_picture(source, *, master_8k120=False):
     return cfg
 
 
-def _picture_job(source_info, video, output, audio, workspace, *, master_8k120):
+def _picture_job(source_info, video, output, audio, workspace, *, master_8k120, copy_audio=False):
     cfg = plan_picture(source_info, master_8k120=master_8k120)
     if cfg["picture_plan"].get("error"):
         raise ValueError(cfg["picture_plan"]["error"])
     if not output:
         source = Path(video).resolve()
         suffix = "8K120_双杜比母版" if master_8k120 else "B站投稿"
+        if copy_audio:
+            suffix = "8K120_原声母版"
         output = source.with_name(f"{source.stem}_{suffix}.mp4")
         number = 2
         while output.exists():
@@ -166,6 +168,8 @@ def _picture_job(source_info, video, output, audio, workspace, *, master_8k120):
                ai_denoise=False, music_sr=False, require_atmos=master_8k120, preset="fast", crf=18)
     if master_8k120:
         cfg["master_8k120"] = True
+    if copy_audio:
+        cfg.update(master_copy_audio=True, audio_mode="copy", require_atmos=False)
     if workspace:
         cfg["workspace"] = str(workspace)
     return cfg
@@ -175,20 +179,82 @@ def make_job(source_info, video, output=None, audio="", workspace=None):
     return _picture_job(source_info, video, output, audio, workspace, master_8k120=False)
 
 
-def make_master_job(source, video, output=None, audio="", workspace=None):
-    """Build an 8K120-family Dolby Vision 8.4 / E-AC-3 JOC master."""
-    return _picture_job(source, video, output, audio, workspace, master_8k120=True)
+def make_master_job(source, video, output=None, audio="", workspace=None, *, copy_audio=False):
+    """Build an 8K120 Dolby Vision master with strict Atmos or explicit source-audio copy."""
+    return _picture_job(source, video, output, audio, workspace, master_8k120=True, copy_audio=copy_audio)
 
 
-def cadence_filter(plan, rate, duration):
+def _cut_expression(intervals):
+    """A logarithmic number of comparisons per output frame, even for long edits."""
+    def branch(lo, hi):
+        if hi - lo == 1:
+            first, stop = intervals[lo]
+            return f"between(n,{first},{stop - 1})"
+        mid = (lo + hi) // 2
+        return f"if(lt(n,{intervals[mid][0]}),{branch(lo, mid)},{branch(mid, hi)})"
+    return branch(0, len(intervals))
+
+
+def prepare_cut_guard(job, ffmpeg):
+    """Map detected cuts to output ticks using the decoded source timestamps."""
+    stream = job.info["stream"]
+    time_base = Fraction(stream["time_base"])
+    metadata = job.job_dir / "master-cut-scores.txt"
+    gate = job.job_dir / "master-cut-gate.expr"
+    intervals = []
+    previous_tick = current_tick = None
+    detected = 0
+    # scdet uses the same luma difference metric as minterpolate's fdiff.
+    # Keep the original time base (including e.g. 1/90000), not printed seconds.
+    filters = (f"setpts=PTS-STARTPTS,settb=expr={time_base},scdet=threshold=10,"
+               f"metadata=mode=print:file={metadata.name}")
+    try:
+        job._run([ffmpeg, "-nostdin", "-v", "error", "-xerror", "-i", Path(job.cfg["video"]).resolve(),
+                  "-map", f"0:{stream['index']}", "-an", "-sn", "-dn", "-vf", filters,
+                  "-fps_mode", "passthrough", "-f", "null", "-"], cwd=job.job_dir)
+        with metadata.open(encoding="utf-8", errors="replace") as rows:
+            for line in rows:
+                if line.startswith("frame:"):
+                    job._boundary()
+                    pts = int(line.split()[1].split(":", 1)[1])
+                    previous_tick, current_tick = current_tick, ceil(pts * time_base * job.rate)
+                # scdet.time is present only on a detected cut. Also protect a
+                # large luma jump (40% of full scale): in a one-frame flash the
+                # incoming and outgoing differences can be equal, giving the
+                # return a near-zero fdiff score despite the abrupt change.
+                elif line.startswith("lavfi.scd.time=") or (
+                        line.startswith("lavfi.scd.mafd=") and float(line.partition("=")[2]) >= 40):
+                    if (previous_tick is None or previous_tick >= current_tick
+                            or (intervals and intervals[-1][1] == current_tick)):
+                        continue
+                    detected += 1
+                    if intervals and intervals[-1][1] == previous_tick:
+                        intervals[-1] = (intervals[-1][0], current_tick)
+                    else:
+                        intervals.append((previous_tick, current_tick))
+    finally:
+        metadata.unlink(missing_ok=True)
+    if intervals:
+        gate.write_text(_cut_expression(intervals), encoding="ascii")
+    return {"detected_cuts": detected, "held_output_frames": sum(b - a for a, b in intervals)}
+
+
+def cadence_filter(plan, rate, duration, *, lock_cuts=False):
     """Generate the target cadence before color conversion and UHD upscaling."""
     method = plan.get("method")
     if method == "motion_interpolation":
         # minterpolate needs neighboring frames. Supply its lookahead at EOF
         # and trim to the source timeline rather than losing the final frames.
         count = max(1, round(Fraction(str(duration)) * rate))
-        return (f"tpad=stop_mode=clone:stop=3,minterpolate=fps={rate}:mi_mode=mci:"
-                f"mc_mode=obmc:me=epzs:search_param=16:scd=fdiff,trim=end_frame={count},")
+        motion = f"minterpolate=fps={rate}:mi_mode=mci:mc_mode=obmc:me=epzs:search_param=16:scd=fdiff"
+        if lock_cuts:
+            # The first output tick at or after the new source PTS owns the cut.
+            # fps round=up holds the old frame until that tick. The gate belongs
+            # to this job, so arbitrarily many cuts fit without growing argv.
+            motion = (f"split[interpolate][hold];[interpolate]{motion}[motion];"
+                      f"[hold]fps={rate}:round=up[original];[motion][original]"
+                      "blend=all_expr=B:/enable=master-cut-gate.expr")
+        return f"tpad=stop_mode=clone:stop=3,{motion},trim=end_frame={count},"
     if method in ("deinterlace", "deinterlace_fields"):
         mode = "send_field" if method == "deinterlace_fields" else "send_frame"
         return f"bwdif=mode={mode}:parity=auto:deint=all,fps={rate},"

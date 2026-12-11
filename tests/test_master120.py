@@ -103,6 +103,15 @@ class Master120Tests(unittest.TestCase):
             with self.subTest(flags=flags), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 main(["--master-8k120", "-i", "film.mp4", *flags])
 
+    def test_original_soundtrack_master_has_distinct_name_and_preview(self):
+        info = source(audio_streams=[{"codec_name": "aac"}])
+        job = make_master_job(info, "film.mp4", copy_audio=True)
+        self.assertIn("原声母版", str(job["output"]))
+        self.assertEqual((job["audio_mode"], job["require_atmos"]), ("copy", False))
+        with patch("quality.inspect_media", return_value=info), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(main(["--master-8k120", "-i", "film.mp4", "--audio-mode", "copy", "--plan"]), 0)
+            self.assertEqual(json.loads(out.getvalue())["audio"]["action"], "copy")
+
     @unittest.skipUnless(shutil.which("ffmpeg"), "requires FFmpeg")
     def test_five_times_motion_preserves_source_anchors(self):
         def frame_hashes(filters):

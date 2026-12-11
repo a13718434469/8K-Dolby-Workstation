@@ -31,6 +31,8 @@ python cli.py --master-8k120 -i assets/preview-24fps.mp4 --plan
 .\.venv\Scripts\python.exe cli.py --master-8k120 -i "clip.mp4" --audio "soundtrack.eac3" -o "master.mp4"
 ```
 
+制作保留原声的画面对比时，显式使用 `--audio-mode copy`。这会复制所选音源的首条音轨；AAC 原声的成片仍为 AAC。母版插帧会先读取原片的切镜时间，在检测到的硬切前保持旧镜头，到达切点后的第一个 120 fps 时间刻度才显示新镜头。质检报告的 `export.cut_protection` 记录检测数量和受保护的输出帧数。
+
 ## B 站投稿流程
 
 拖入一个视频或单集 B站离线 ZIP，即可生成投稿 MP4。独立音轨可以和视频一起拖入。对符合条件的 1080p、24 帧、16:9 SDR 视频，有兼容 NVIDIA GPU 时使用两级 Anime4K，从 1080p 到 4K 再到 8K，运动补帧至 48 fps，以 600 尼特为高光目标制作杜比视界 8.4。成片报告会列出实际使用的模型、测量方式与音轨。

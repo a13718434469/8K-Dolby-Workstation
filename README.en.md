@@ -27,6 +27,8 @@ On Windows with 64-bit Python 3.10+, install the render dependencies. Use a vide
 .\.venv\Scripts\python.exe cli.py --master-8k120 -i "clip.mp4" --audio "soundtrack.eac3" -o "master.mp4"
 ```
 
+For a picture comparison with the source soundtrack, explicitly add `--audio-mode copy`. This copies the first audio stream from the selected audio source. A source AAC soundtrack remains AAC. During motion interpolation the workstation holds the preceding shot until the first output tick at or after a detected hard cut. The report records the number of detected cuts and protected output frames under `export.cut_protection`.
+
 Open `master.mp4.quality.json` to check the video dimensions, frame rate, Dolby Vision configuration, audio format and processing evidence. Use a compatible playback device to evaluate motion, grading and the spatial mix. A lower-rate HDR or high-bit-depth clip needs the native transcode workflow until high-precision motion interpolation is available.
 
 To open the desktop app, run `.\run.bat`. Select **8K120 双杜比母版（本机）** for a local master. The default Bilibili preset has its own delivery rates and audio choices. Once Bilibili finishes transcoding, inspect the actual playback stream to verify platform delivery.

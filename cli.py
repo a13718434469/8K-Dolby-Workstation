@@ -46,7 +46,8 @@ def main(argv=None):
     parser.add_argument("--hdr-peak-nits", type=int, choices=range(100, 1001), metavar="100..1000", help="SDR 自动 HDR 制作的峰值亮度，默认 600 nits")
     parser.add_argument("--source-transfer", choices=("auto", "bt709", "arib-std-b67", "smpte2084"), help="源动态范围解释：自动、SDR BT.709、HLG 或 PQ；缺少 BT.2020 动态范围标记时需明确选择")
     parser.add_argument("--audio", default="", help="可选外部音频")
-    parser.add_argument("--audio-mode", choices=("hires", "atmos_auto", "copy", "aac", "eac3", "none"), default="copy")
+    parser.add_argument("--audio-mode", choices=("hires", "atmos_auto", "copy", "aac", "eac3", "none"), default="copy",
+                        help="8K120 母版默认要求 Atmos；显式选择 copy 可保留原声制作画面对比样片")
     parser.add_argument("--require-atmos", action="store_true", help="仅在最终文件确认包含真正 Atmos 时成功")
     parser.add_argument("--atmos-backend", choices=("dee", "aws"), default="dee", help="Atmos 编码后端；默认本地已授权 DEE")
     parser.add_argument("--dee-path", default="", help="完整 DEE 编码程序路径")
@@ -87,7 +88,10 @@ def main(argv=None):
             if not args.input:
                 parser.error("一键制作需要 --input 视频")
             allowed = {"-i", "--input", "-o", "--output", "--audio", "--workspace", "--preset", "--crf", "--keep-temp"}
-            if args.master_8k120:
+            copy_master_audio = args.master_8k120 and "--audio-mode" in explicit and args.audio_mode == "copy"
+            if copy_master_audio:
+                allowed.update({"--master-8k120", "--plan", "--audio-mode"})
+            elif args.master_8k120:
                 allowed.update({"--master-8k120", "--plan", "--atmos-backend", "--dee-path", "--dee-profile",
                                 "--aws-region", "--aws-bucket", "--aws-role-arn", "--aws-profile", "--aws-prefix",
                                 "--allow-cloud-upload"})
@@ -99,18 +103,27 @@ def main(argv=None):
                 parser.error("所选预设与这些选项不兼容：" + ", ".join(sorted(explicit - allowed)))
             from consumer_picture import make_job, make_master_job
             from quality import inspect_media
-            builder = make_master_job if args.master_8k120 else make_job
             source = inspect_media(args.input)
-            cfg = builder(source, args.input, args.output, args.audio, args.workspace)
             if args.master_8k120:
-                cfg.update(_atmos_options(args))
+                cfg = make_master_job(source, args.input, args.output, args.audio, args.workspace,
+                                      copy_audio=copy_master_audio)
+            else:
+                cfg = make_job(source, args.input, args.output, args.audio, args.workspace)
+            if args.master_8k120:
+                if not copy_master_audio:
+                    cfg.update(_atmos_options(args))
                 if args.plan:
                     from consumer_audio import master_audio_plan
                     from quality import inspect_audio
                     audio = inspect_audio(args.audio) if args.audio else source
+                    if copy_master_audio:
+                        audio_plan = ({"action": "copy", "source_audio_ordinal": 0}
+                                      if audio.get("audio_streams") else {"action": "none"})
+                    else:
+                        audio_plan = master_audio_plan(audio, bool(args.audio), args.atmos_backend)
                     print(json.dumps({"preset": "master-8k120", "route": cfg["route"], "output": cfg["output"],
                                       "picture": cfg["picture_plan"], "dolby_vision": "8.4",
-                                      "audio": master_audio_plan(audio, bool(args.audio), args.atmos_backend)},
+                                      "audio": audio_plan},
                                      ensure_ascii=False, indent=2))
                     return 0
             if "--preset" in explicit:
