@@ -7,15 +7,20 @@ from quality import assess_bilibili
 
 
 def supports_8k_dolby_level(stream, width, height, rate):
-    # FFmpeg's Dolby Vision level table allows 7680-wide images from level 11.
-    # The level 11 pixel rate is equivalent to 8K30; level 12 allows 8K60.
-    pixel_rate = width * height * rate
-    if width <= 3840 and pixel_rate <= 3840 * 2160 * 120:
-        return True
+    """Check the declared DV level's decoded width and pixels/second limits."""
+    # Dolby Vision Profiles and Levels, Table 1 (level IDs 1 through 13).
+    limits = ((1280, 22118400), (1280, 27648000), (1920, 49766400),
+              (2560, 62208000), (3840, 124416000), (3840, 199065600),
+              (3840, 248832000), (3840, 398131200), (3840, 497664000),
+              (3840, 995328000), (7680, 995328000), (7680, 1990656000),
+              (7680, 3981312000))
     record = next((d for d in stream.get("side_data_list", [])
                    if d.get("side_data_type") == "DOVI configuration record"), {})
-    required = 12 if pixel_rate > 7680 * 4320 * 30 else 11
-    return required <= (record.get("dv_level") or 0) <= 13
+    level = record.get("dv_level")
+    if not isinstance(level, int) or not 1 <= level <= len(limits):
+        return False
+    max_width, max_pixel_rate = limits[level - 1]
+    return 0 < width <= max_width and height > 0 and 0 < width * height * rate <= max_pixel_rate
 
 
 def _delivery_size(source):
@@ -39,7 +44,7 @@ def _delivery_size(source):
     return canvas, active
 
 
-def plan_picture(source):
+def plan_picture(source, *, master_8k120=False):
     rate = Fraction(str(source["fps_fraction"]))
     if rate <= 0:
         raise ValueError("源视频缺少有效帧率，请选择可正常播放的原视频")
@@ -63,8 +68,14 @@ def plan_picture(source):
     pix_fmt = source.get("pix_fmt", "")
     motion_input = source.get("bit_depth") == 8 and pix_fmt in (
         "yuv420p", "yuv422p", "yuv444p", "yuvj420p", "yuvj422p", "yuvj444p", "nv12", "nv21")
-    target = rate / ceil(rate / 60) if rate > 60 else rate
-    suitable = (not interlaced and not resized and rate <= 60
+    if master_8k120:
+        ntsc = rate.denominator == 1001 or (stable and nominal.denominator == 1001)
+        target = Fraction(120000, 1001) if ntsc else Fraction(120)
+        preserve_cadence = rate == target and stable and (source["width"], source["height"]) == (w, h)
+    else:
+        target = rate / ceil(rate / 60) if rate > 60 else rate
+        preserve_cadence = rate <= 60
+    suitable = (not interlaced and not resized and preserve_cadence
                 and supports_8k_dolby_level(stream, source["width"], source["height"], rate)
                 and assess_bilibili(source)["status"] != "fail")
     route = "preserve" if suitable else "transcode"
@@ -78,6 +89,15 @@ def plan_picture(source):
     elif suitable:
         method = "preserve"
         detail = "原片已有合规的杜比视界 8.4，保留原画面、动态元数据与帧率"
+    elif master_8k120:
+        if interlaced or not stable or rate > target:
+            error = "8K120 母版需要帧率稳定、逐行扫描且不高于目标帧率的素材"
+        elif rate != target:
+            if hdr or not motion_input or width < 64 or height < 48:
+                error = "8K120 运动补帧需要至少 64×48 的 8-bit SDR YUV 素材；高精度 HDR / SDR 可使用原生 120 或 120000/1001 fps 素材"
+            else:
+                method = "motion_interpolation"
+                detail = f"按原时间轴运动补帧至 {target} fps，启用切镜检测"
     elif interlaced:
         target = rate * 2 if rate <= 30 else target
         method = "deinterlace_fields" if rate <= 30 else "deinterlace"
@@ -111,7 +131,17 @@ def plan_picture(source):
             "sr_detail": sr, "detail": error or (detail + "；" + sr)}
     if error:
         plan["error"] = error
-    cfg = {"route": route, "delivery": "bilibili", "color_mode": "dv84", "rpu_mode": "auto",
+    if neural and method == "motion_interpolation" and not error and not master_8k120:
+        from anime_render import eligible
+        if eligible(source, plan):
+            # A clock such as 1/16000 can represent 24 fps using alternating
+            # packet lengths. Its average rate may be slightly above 24.
+            target = Fraction(48)
+            plan.update(sr_method="anime4k_vulkan", output_fps="48",
+                        sr_detail="自动检测显卡，使用两级 Anime4K 模型放大画面")
+            plan["detail"] = detail + "；" + plan["sr_detail"]
+    cfg = {"route": route, "delivery": "general" if master_8k120 else "bilibili",
+           "color_mode": "dv84", "rpu_mode": "auto",
            "hdr_remaster": "auto", "width": w, "height": h, "target_fps": str(target),
            "picture_plan": plan, "ai": False, "interp": False}
     if target != rate and route != "preserve":
@@ -119,23 +149,35 @@ def plan_picture(source):
     return cfg
 
 
-def make_job(source_info, video, output=None, audio="", workspace=None):
-    cfg = plan_picture(source_info)
+def _picture_job(source_info, video, output, audio, workspace, *, master_8k120):
+    cfg = plan_picture(source_info, master_8k120=master_8k120)
     if cfg["picture_plan"].get("error"):
         raise ValueError(cfg["picture_plan"]["error"])
     if not output:
         source = Path(video).resolve()
-        output = source.with_name(source.stem + "_B站投稿.mp4")
+        suffix = "8K120_双杜比母版" if master_8k120 else "B站投稿"
+        output = source.with_name(f"{source.stem}_{suffix}.mp4")
         number = 2
         while output.exists():
-            output = source.with_name(f"{source.stem}_B站投稿_{number}.mp4")
+            output = source.with_name(f"{source.stem}_{suffix}_{number}.mp4")
             number += 1
     cfg.update(video=str(video), output=str(output), audio=str(audio or ""),
-               bili_one_click=True, audio_mode="hires", ai_denoise=False,
-               music_sr=False, require_atmos=False, preset="fast", crf=18)
+               bili_one_click=not master_8k120, audio_mode="atmos_auto" if master_8k120 else "hires",
+               ai_denoise=False, music_sr=False, require_atmos=master_8k120, preset="fast", crf=18)
+    if master_8k120:
+        cfg["master_8k120"] = True
     if workspace:
         cfg["workspace"] = str(workspace)
     return cfg
+
+
+def make_job(source_info, video, output=None, audio="", workspace=None):
+    return _picture_job(source_info, video, output, audio, workspace, master_8k120=False)
+
+
+def make_master_job(source, video, output=None, audio="", workspace=None):
+    """Build an 8K120-family Dolby Vision 8.4 / E-AC-3 JOC master."""
+    return _picture_job(source, video, output, audio, workspace, master_8k120=True)
 
 
 def cadence_filter(plan, rate, duration):

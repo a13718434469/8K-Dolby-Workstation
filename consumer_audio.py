@@ -6,7 +6,30 @@ import os
 import re
 
 from hires_audio import HiresAudioError, plan_hires_audio, _timeline
-from quality import read_audio_probe, validate_atmos_audio
+from quality import _atmos_evidence, read_audio_probe, validate_atmos_audio
+
+
+def master_joc_ordinal(audio_streams):
+    """Find the first E-AC-3 stream whose parsed codec features identify JOC."""
+    return next((i for i, stream in enumerate(audio_streams)
+                 if stream.get("codec_name") == "eac3" and _atmos_evidence(stream)[0] == "confirmed"), None)
+
+
+def master_audio_plan(info, external, encoder):
+    """Describe the intended audio action without starting or probing an encoder."""
+    streams = info.get("audio_streams", [])
+    plan = {"required": "E-AC-3 JOC / Dolby Atmos", "source": "external" if external else "embedded"}
+    if not streams:
+        return dict(plan, action="missing_audio", detail="请用 --audio 提供此视频的声音。")
+    ordinal = master_joc_ordinal(streams)
+    # MediaInfo can additionally confirm JOC for the first audio stream.
+    if ordinal is None and info.get("audio_codec") == "eac3" and info.get("atmos") == "confirmed":
+        ordinal = 0
+    if ordinal is not None:
+        return dict(plan, action="copy_joc", source_audio_ordinal=ordinal, detail="保留现有 E-AC-3 JOC 码流。")
+    return dict(plan, action="encode_atmos", source_audio_ordinal=0, encoder=encoder,
+                atmos_evidence=info.get("atmos", "unknown"),
+                detail="所选音源缺少可确认、可直接复制的 E-AC-3 JOC。制作母版需要配置 Atmos 编码后端。")
 
 
 def _candidates(streams, origin):

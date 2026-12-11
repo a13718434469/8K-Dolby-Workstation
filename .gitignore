@@ -18,11 +18,13 @@ tools/*
 
 # Generated media and resumable job artifacts
 workspace/
+jobs/
 *.partial.mp4
 *.partial.hevc
 *.log
 *.quality.json
 *.mp4
+!assets/preview-24fps.mp4
 *.mov
 *.m4v
 *.mkv

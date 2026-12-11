@@ -36,11 +36,15 @@ ESRGAN_FILES = {
                      "54fe6b087528b33c2969143d811eb62f1bd49071d37de9db0745fc079764d698"},
 }
 APP_FILES = (
+    "bili_archive.py", "remote_delivery.py", "remote_worker/__init__.py", "remote_worker/worker.py",
+    "remote_worker/client.py", "remote_worker/README.md", "anime_render.py", "anime_finish.py", "assets/anime-profile/NOTICE.txt",
+    "assets/anime-profile/Anime4K_Upscale_CNN_x2_M.glsl", "assets/anime-profile/Anime4K_Upscale_CNN_x2_S.glsl",
     "consumer_app.py", "consumer_audio.py", "consumer_picture.py", "pipeline.py", "quality.py", "app_identity.py", "cli.py", "dolby_analysis.py",
     "hdr_remaster.py", "hires_audio.py", "atmos_cloud.py", "atmos_encoding.py", "flashsr_official.py",
     "ai_audio.py", "install_audio_model.py", "music_sr.py", "music_sr_backend.py", "dolby_opencl.py",
     "video_sr.py", "assets/app.svg", "LICENSE", "README.md", "DOLBY_ANALYSIS_NOTICE.md", "NOVASR_NOTICE.txt", "FLASHSR_NOTICE.txt", "REAL_ESRGAN_NOTICE.txt",
-    "main.py", "ATMOS_SETUP.md", "requirements.txt", "run.bat", "setup.bat", "setup.ps1",
+    "main.py", "ATMOS_SETUP.md", "README.en.md", "assets/master120-result.png", "assets/preview-24fps.mp4",
+    "requirements.txt", "run.bat", "setup.bat", "setup.ps1",
 )
 PACKAGES = (
     "numpy", "onnxruntime", "boto3", "botocore", "s3transfer", "python-dateutil", "jmespath", "six", "urllib3",
@@ -195,6 +199,13 @@ def install_app(out, icon, extra):
     sources_file = out / "licenses" / "sources.json"
     sources = json.loads(sources_file.read_text(encoding="utf-8"))
     sources["Real-ESRGAN"] = {"release": ESRGAN_RELEASE, "model": "realesrgan-x4plus", "files": images}
+    shaders = {"Anime4K_Upscale_CNN_x2_M.glsl": "716e02098a68f0d648761f2b96b4dd139e1cb09b174bb369fca3aa34328fff7e",
+               "Anime4K_Upscale_CNN_x2_S.glsl": "4c53ec2e287908f7ee7bcb266b0170421626d663576468b7d7dafc62962649a4"}
+    for name, expected in shaders.items():
+        if sha(app / "assets" / "anime-profile" / name) != expected:
+            raise RuntimeError("Anime4K shader failed verification: " + name)
+    sources["Anime4K"] = {"source": "https://github.com/bloc97/Anime4K", "sha256": shaders}
+    copy(app / "assets" / "anime-profile" / "NOTICE.txt", out / "licenses" / "Anime4K.txt")
     sources_file.write_text(json.dumps(sources, ensure_ascii=False, indent=2), encoding="utf-8")
     copy(ROOT / "REAL_ESRGAN_NOTICE.txt", out / "licenses" / "Real-ESRGAN.txt")
     copy(HERE / "portable_start.py", app / "portable_start.py")

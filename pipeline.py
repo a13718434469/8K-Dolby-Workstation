@@ -20,7 +20,7 @@ BASE_DIR = Path(__file__).resolve().parent
 TOOLS_DIR = BASE_DIR / "tools"
 WORKSPACE = BASE_DIR / "workspace"
 CHECKPOINT_FILE = WORKSPACE / "checkpoint.json"
-VERSION = "3.2"
+VERSION = "3.3"
 
 
 class PipelineError(RuntimeError):
@@ -373,6 +373,12 @@ class Pipeline:
             self.rate = self.source_rate
         if self.rate <= 0 or self.rate > 240 or (cfg["interp"] and self.rate < self.source_rate):
             raise PipelineError("目标帧率须不低于源帧率，且不超过 240fps")
+        if cfg.get("master_8k120") and (
+                sorted((cfg["width"], cfg["height"])) != [4320, 7680]
+                or self.rate not in (120, Fraction(120000, 1001))
+                or cfg["color_mode"] != "dv84" or not cfg["require_atmos"]
+                or cfg["audio_mode"] != "atmos_auto"):
+            raise PipelineError("8K120 双杜比母版需要 8K 画布、120 或 120000/1001 fps、Dolby Vision 8.4 和 Atmos")
         find_tool("ffmpeg")
         find_tool("ffprobe")
         if cfg["interp"]:
@@ -416,9 +422,20 @@ class Pipeline:
         if cfg["delivery"] == "bilibili" and cfg["route"] != "preserve" and cfg["color_mode"] != "dv84":
             raise PipelineError("B站杜比制作须选择 Profile 8.4 / HLG；PQ / Profile 8.1 不属于此交付预设")
         self.audio_source = cfg.get("audio") or str(video)
-        audio_data = _json_command([find_tool("ffprobe"), "-v", "error", "-show_streams",
+        audio_data = _json_command([find_tool("ffprobe"), "-v", "error", "-show_streams", "-show_format",
                                     "-of", "json", self.audio_source])
-        self.audio_stream = next((s for s in audio_data.get("streams", []) if s.get("codec_type") == "audio"), None)
+        audio_streams = [s for s in audio_data.get("streams", []) if s.get("codec_type") == "audio"]
+        self.audio_stream = audio_streams[0] if audio_streams else None
+        self.audio_ordinal = 0
+        selected_audio_info = None
+        if cfg.get("master_8k120") and len(audio_streams) > 1:
+            from consumer_audio import master_joc_ordinal
+            from quality import read_audio_probe
+            ordinal = master_joc_ordinal(audio_streams)
+            if ordinal is not None and ordinal > 0:
+                self.audio_stream, self.audio_ordinal = audio_streams[ordinal], ordinal
+                streams = [self.audio_stream] + [s for s in audio_data["streams"] if s is not self.audio_stream]
+                selected_audio_info = read_audio_probe(dict(audio_data, streams=streams), self.audio_source)
         self.free_audio = None
         self.consumer_tracks = []
         self.companion_audio = None
@@ -472,7 +489,7 @@ class Pipeline:
         if cfg["audio_mode"] == "atmos_auto" or cfg["require_atmos"]:
             if not self.audio_stream:
                 raise PipelineError("双杜比需要声音：视频没有音轨，请拖入一个音频文件")
-            audio_info = self._inspect(self.audio_source, audio_only=True)
+            audio_info = selected_audio_info or self._inspect(self.audio_source, audio_only=True)
             source_joc = audio_info["atmos"] == "confirmed" and audio_info["audio_codec"] == "eac3"
             if cfg["audio_mode"] == "atmos_auto" and not source_joc:
                 from atmos_encoding import backend_identity, master_filter, AtmosError
@@ -560,21 +577,33 @@ class Pipeline:
             self._validate_rpu(wanted)
             return
         from dolby_analysis import METHOD, analyze_video, verify_rpu
+        anime = self.manifest.get("video_super_resolution", {}).get("backend") == "anime4k_vulkan"
+        if anime:
+            import anime_finish
         self.stage("4/6 逐帧分析并生成杜比元数据", 4, 6)
         folder = self.job_dir / "auto-dolby"
         if "auto_rpu" in self.manifest["completed"]:
             report = self.manifest.get("dolby_analysis") or {}
             self.rpu_path = Path(report.get("rpu", folder / "missing.bin"))
-            if (report.get("method") != METHOD or not self.rpu_path.is_relative_to(folder) or not self.rpu_path.is_file()
+            allowed = (METHOD, anime_finish.METHOD) if anime else (METHOD,)
+            if (report.get("method") not in allowed or not self.rpu_path.is_relative_to(folder) or not self.rpu_path.is_file()
                     or report.get("source_sha256") != self._file_hash(joined)
                     or report.get("rpu_sha256") != self._file_hash(self.rpu_path)):
                 raise PipelineError("自动杜比分析缓存已改变，请新建任务，避免使用不匹配元数据")
             verify_rpu(find_tool("dovi_tool"), self.rpu_path, report, cancel_check=self._boundary)
         else:
-            result = analyze_video(find_tool("ffmpeg"), joined, folder, wanted,
-                                   dovi_tool=find_tool("dovi_tool"), ffprobe=find_tool("ffprobe"),
-                                   profile="8.4", cancel_check=self._boundary,
-                                   progress=lambda percent: self.progress(70 + 0.1 * percent))
+            args = (find_tool("ffmpeg"), joined, folder, wanted)
+            options = dict(dovi_tool=find_tool("dovi_tool"), ffprobe=find_tool("ffprobe"),
+                           cancel_check=self._boundary, progress=lambda percent: self.progress(70 + .1 * percent))
+            result = None
+            if anime:
+                try:
+                    result = anime_finish.analyze_video(*args, **options)
+                except anime_finish.MeterUnavailable as exc:
+                    self._boundary()
+                    self.log(f"[杜比视界] {exc}，使用全分辨率参考分析")
+            if result is None:
+                result = analyze_video(*args, profile="8.4", **options)
             self.rpu_path = Path(result["rpu_path"])
             self.manifest["dolby_analysis"] = result["report"]
             self._stage_done("auto_rpu", check_cancel=False)
@@ -762,7 +791,7 @@ class Pipeline:
             raise PipelineError("输出视频帧数校验失败")
         if Fraction(video.get("avg_frame_rate", "0/1")) != self.rate:
             raise PipelineError("输出帧率校验失败")
-        if video.get("pix_fmt") != "yuv420p10le":
+        if video.get("pix_fmt") != "yuv420p10le" or video.get("codec_name") != "hevc":
             raise PipelineError("输出不是 10bit HEVC")
         transfer = "arib-std-b67" if self.cfg["color_mode"] in ("hlg", "dv84") else "smpte2084"
         if self.cfg["color_mode"] != "sdr" and video.get("color_transfer") != transfer:
@@ -772,11 +801,22 @@ class Pipeline:
             compat = 4 if self.cfg["color_mode"] == "dv84" else 1
             if dv.get("dv_profile") != 8 or dv.get("dv_bl_signal_compatibility_id") != compat:
                 raise PipelineError("输出缺少所选 Dolby Vision Profile 配置；不会发布为杜比视界成功结果")
-            if self.cfg.get("bili_one_click"):
-                from consumer_picture import supports_8k_dolby_level
-                if not supports_8k_dolby_level(video, video["width"], video["height"], self.rate):
-                    raise PipelineError("杜比视界解码级别与成片尺寸或帧率不符，未保存输出")
+            self._validate_dolby_level(video)
         return data
+
+    def _validate_dolby_level(self, video):
+        from consumer_picture import supports_8k_dolby_level
+        rate = Fraction(video["avg_frame_rate"])
+        if not supports_8k_dolby_level(video, video["width"], video["height"], rate):
+            raise PipelineError("杜比视界解码级别与成片尺寸或帧率不符，未保存输出")
+        if self.cfg.get("master_8k120"):
+            record = next(d for d in video["side_data_list"] if d.get("side_data_type") == "DOVI configuration record")
+            if (rate != self.rate or video.get("codec_name") != "hevc" or video.get("pix_fmt") != "yuv420p10le"
+                    or video.get("color_transfer") != "arib-std-b67" or video.get("color_primaries") != "bt2020"
+                    or video.get("color_space") != "bt2020nc" or record.get("dv_profile") != 8
+                    or record.get("dv_bl_signal_compatibility_id") != 4 or record.get("rpu_present_flag") != 1
+                    or record.get("bl_present_flag") != 1 or record.get("el_present_flag") != 0):
+                raise PipelineError("8K120 母版的成片帧率、基础层色彩或杜比视界 8.4 配置校验失败")
 
     def _encode_batches(self, frames):
         self.stage("3/6 分批超分与 HEVC 编码", 3, 6)
@@ -925,7 +965,7 @@ class Pipeline:
                 if not math.isfinite(seek) or seek < 0:
                     raise PipelineError("无法确认音频前滚在源容器中的起点，未继续复制")
                 cmd += ["-ss", f"{seek:.9f}"]
-            ordinal = self.free_audio["source_audio_ordinal"] if self.free_audio else 0
+            ordinal = self.free_audio["source_audio_ordinal"] if self.free_audio else self.audio_ordinal
             cmd += ["-i", self.audio_source, "-map", f"0:a:{ordinal}", "-vn"]
             if mode in ("copy", "atmos_auto"):
                 cmd += ["-c:a", "copy"]
@@ -954,7 +994,15 @@ class Pipeline:
                     self.log("[音频] E-AC-3 编码支持最多 5.1 声道，将下混；此编码不会生成 Atmos 对象元数据")
             # Copy keeps pre-roll packets for MP4 edit-list alignment. Do not
             # truncate the end before the negative start offset is applied.
-            if mode not in ("alac", "pcm", "denoise", "stereo_master"):
+            # An embedded AAC track can legitimately end a few packets after
+            # the last video frame. Keep its complete MP4 timing and tail.
+            whole_aac = False
+            if mode == "copy" and self.manifest.get("video_super_resolution", {}).get("backend") == "anime4k_vulkan":
+                from anime_finish import complete_aac_applicable
+                whole_aac = complete_aac_applicable(self, duration)
+            if whole_aac:
+                cmd += ["-movie_timescale", str(self.audio_stream["sample_rate"])]
+            elif mode not in ("alac", "pcm", "denoise", "stereo_master"):
                 cmd += ["-t", f"{duration:.9f}"]
             cmd += [partial]
             if mode == "denoise":
@@ -965,11 +1013,13 @@ class Pipeline:
             if not any(s.get("codec_type") == "audio" for s in data.get("streams", [])):
                 raise PipelineError("音轨校验失败")
             os.replace(partial, output)
+            if whole_aac:
+                self.manifest["original_aac_timescale"] = int(self.audio_stream["sample_rate"])
             self.manifest["audio_trimmed_preroll_seconds"] = copy_preroll
             self.manifest["audio_sha256"] = self._file_hash(output)
             if mode in ("copy", "atmos_auto") and not self.free_audio:
                 self.manifest["atmos_audio"] = {"generated": False, "method": "source_stream_copy",
-                                                "platform_verified": False}
+                                                "source_audio_ordinal": ordinal, "platform_verified": False}
             self._stage_done("audio")
         if not output.exists() or not output.stat().st_size:
             raise PipelineError("断点音轨缺失")
@@ -1151,6 +1201,8 @@ class Pipeline:
         cmd += ["-movflags", "+faststart", "-strict", "unofficial", partial]
         if self.free_audio and (self.free_audio["action"] in ("alac", "pcm", "stereo_master") or denoised or extended):
             cmd[-1:-1] = ["-movie_timescale", str(music_sr["sample_rate"] if extended else self.free_audio["sample_rate"])]
+        elif self.manifest.get("original_aac_timescale"):
+            cmd[-1:-1] = ["-movie_timescale", str(self.manifest["original_aac_timescale"])]
         if self.cfg["delivery"] == "bilibili":
             cmd[-1:-1] = ["-map_metadata", "-1", "-map_chapters", "-1"]
         if self.cfg["route"] != "preserve" and self.cfg["color_mode"] in ("dv81", "dv84"):
@@ -1177,7 +1229,15 @@ class Pipeline:
                        "-map", "0:v:0", "-map", "0:a?", "-f", "null", "-"])
             if self.manifest.get("dolby_analysis"):
                 self._verify_final_rpu(partial)
-            elif self.cfg["route"] == "preserve" and self.cfg.get("bili_one_click") and self.info.get("dv_profile"):
+                if self.manifest.get("video_super_resolution", {}).get("backend") == "anime4k_vulkan":
+                    from anime_finish import picture_hash
+                    base_hash = picture_hash(find_tool("ffmpeg"), self.job_dir / "native.mp4", self._run)
+                    if picture_hash(find_tool("ffmpeg"), partial, self._run) != base_hash:
+                        raise PipelineError("最终封装中的画面与杜比分析的基础层不一致")
+                    self.manifest["rpu_final_validation"]["base_picture_sha256"] = base_hash
+                    self.manifest["rpu_final_validation"]["base_picture_payload_verified"] = True
+            elif (self.cfg["route"] == "preserve" and self.info.get("dv_profile")
+                  and (self.cfg.get("bili_one_click") or self.cfg.get("master_8k120"))):
                 video_stream = next(stream for stream in data["streams"] if stream["codec_type"] == "video")
                 self._verify_final_rpu(partial, int(video_stream.get("nb_read_packets") or 0))
             from quality import assess_bilibili, validate_atmos_audio
@@ -1219,6 +1279,14 @@ class Pipeline:
                         raise PipelineError("最终封装改变了音频码流")
                     free_audio.update(mux_payload_sha256=payload, mux_payload_verified=True,
                                       retained_atmos=free_audio["action"] == "copy" and media["atmos"] == "confirmed" and media["audio_codec"] == "eac3")
+                    if self.manifest.get("original_aac_timescale"):
+                        from anime_finish import audio_packet_digest
+                        ordinal = self.free_audio["source_audio_ordinal"]
+                        original = audio_packet_digest(find_tool("ffprobe"), self.audio_source, ordinal, self._boundary)
+                        final = audio_packet_digest(find_tool("ffprobe"), partial, 0, self._boundary)
+                        if original != final or self.audio_stream["time_base"] != media["audio_streams"][0]["time_base"]:
+                            raise PipelineError("输出音轨与原片 AAC 的数据或时间轴不一致")
+                        free_audio.update(original_packets_verified=True, **final)
                     if free_audio["retained_atmos"]:
                         free_audio["detail"] = "已免费保留源 E-AC-3 JOC / Atmos 音轨；未重新编码"
                 self.manifest["free_audio"] = free_audio
@@ -1249,8 +1317,10 @@ class Pipeline:
                                 "decode_verified": True, "source": self.cfg["video"]}
             if self.manifest.get("rpu_validation"):
                 report["export"]["rpu_validation"] = self.manifest["rpu_validation"]
-            if self.cfg["bili_one_click"] and self.cfg.get("picture_plan"):
+            if (self.cfg["bili_one_click"] or self.cfg.get("master_8k120")) and self.cfg.get("picture_plan"):
                 report["export"]["picture_plan"] = self.cfg["picture_plan"]
+            if self.cfg.get("master_8k120"):
+                report["export"]["master_8k120"] = True
             for key in ("hdr_remaster", "dolby_analysis", "rpu_final_validation", "atmos_audio", "free_audio", "ai_denoise", "music_sr", "consumer_audio", "video_super_resolution"):
                 if key == "atmos_audio" and self.cfg["bili_one_click"] and not self.companion_audio:
                     continue
@@ -1299,12 +1369,15 @@ class Pipeline:
             raise PipelineError(str(exc)) from exc
 
     def _validate_copy(self, path):
-        count = ["-count_packets"] if self.cfg.get("bili_one_click") and self.info.get("dv_profile") else []
+        planned_dolby = self.cfg.get("master_8k120") or (self.cfg.get("bili_one_click") and self.info.get("dv_profile"))
+        count = ["-count_packets"] if planned_dolby else []
         data = _json_command([find_tool("ffprobe"), "-v", "error", *count, "-show_streams", "-show_format", "-of", "json", str(path)])
         video = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), None)
         source = self.info["stream"]
         if not video or any(video.get(k) != source.get(k) for k in ("codec_name", "width", "height", "pix_fmt")):
             raise PipelineError("原片保留校验失败：编码、尺寸、精度或色彩发生变化")
+        if planned_dolby:
+            self._validate_dolby_level(video)
         for key in ("color_transfer", "color_primaries", "color_space"):
             if source.get(key) not in (None, "unknown", "unspecified") and video.get(key) != source[key]:
                 raise PipelineError("原片色彩信息未完整保留")
@@ -1349,13 +1422,14 @@ class Pipeline:
         cfg = self.cfg
         filters = "setpts=PTS-STARTPTS,"
         cadence = f"fps={self.rate},"
-        if cfg.get("bili_one_click"):
+        planned_picture = cfg.get("bili_one_click") or cfg.get("master_8k120")
+        if planned_picture:
             from consumer_picture import cadence_filter
             cadence = cadence_filter(cfg.get("picture_plan", {}), self.rate, self.info["duration"])
         if sr_rgb:
             cadence = ""  # Input PNGs already carry the complete target cadence.
             filters += "format=gbrp,"
-        plan = cfg.get("picture_plan", {}) if cfg.get("bili_one_click") else {}
+        plan = cfg.get("picture_plan", {}) if planned_picture else {}
         # Upscale after interpolation and HDR conversion. Motion estimation runs
         # on actual source pixels; the final resize operates on the 10-bit frame.
         # New plans include the picture rectangle separately from the 8K canvas.
@@ -1431,7 +1505,18 @@ class Pipeline:
                 if "-dolbyvision" in help_text:
                     opts[-1:-1] = ["-dolbyvision", "0"]
             sr_report = {}
-            if self.cfg.get("bili_one_click") and self.cfg.get("picture_plan", {}).get("sr_method") == "realesrgan_x4plus":
+            planned_picture = self.cfg.get("bili_one_click") or self.cfg.get("master_8k120")
+            method = self.cfg.get("picture_plan", {}).get("sr_method") if planned_picture else None
+            if method == "anime4k_vulkan":
+                from anime_render import ProfileUnavailable, render
+                self.stage("1/6 AI 超分、补帧与 HDR 制作", 1, 6)
+                try:
+                    sr_report = render(self, find_tool("ffmpeg"), TOOLS_DIR, partial)
+                    sr_report["backend"] = "anime4k_vulkan"
+                except ProfileUnavailable as exc:
+                    self._boundary()
+                    self.log(f"[画面] {exc}，切换至 Real-ESRGAN")
+            if not sr_report.get("applied") and method in ("realesrgan_x4plus", "anime4k_vulkan"):
                 from video_sr import render, InferenceUnavailable
                 self.stage("1/6 Real-ESRGAN 画面超分与编码", 1, 6)
                 try:
@@ -1439,6 +1524,7 @@ class Pipeline:
                 except InferenceUnavailable as exc:
                     self._boundary()
                     sr_report = {"applied": False, "detail": f"{exc}，本次使用高精度缩放"}
+            if sr_report:
                 self.manifest["video_super_resolution"] = sr_report
                 self.log("[画面] " + sr_report["detail"])
             if not sr_report.get("applied"):
@@ -1446,7 +1532,7 @@ class Pipeline:
                        "-map", f"0:{self.info['stream']['index']}", "-vf", self._native_filters(), *opts]
                 self._run(cmd, cwd=self.job_dir)
             expected = None
-            if self.cfg.get("bili_one_click") and self.cfg.get("picture_plan", {}).get("method") == "motion_interpolation":
+            if planned_picture and self.cfg.get("picture_plan", {}).get("method") == "motion_interpolation":
                 expected = max(1, round(Fraction(str(self.info["duration"])) * self.rate))
             data = self._validate_video(partial, count=expected)
             video = next(s for s in data["streams"] if s["codec_type"] == "video")

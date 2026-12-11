@@ -13,3 +13,5 @@
 ```
 
 发行包内 `app` 存放可读的应用源码与工具，`runtime` 是隔离的 Windows Python 运行环境，`licenses` 列出依赖来源及许可证。应用采用独立子进程执行视频工具。重新构建后，在新目录解压 ZIP 并启动 `B站投稿助手.exe --smoke`，再用带音轨的短视频从图形界面实际导出。
+
+1080p24 双级超分使用仓库随附的 Anime4K M/S 着色器。构建器校验资源并附上许可。用于该路线的 FFmpeg 还需提供 Vulkan libplacebo、HEVC NVENC、CUDA 解码和 scale_cuda。远端工作站可解压同一个包，见 [配对与验证](../remote_worker/README.md)。

@@ -1,10 +1,19 @@
 """Command-line interface, usable without PyQt5."""
 import argparse
 from fractions import Fraction
+import json
 import signal
 import sys
 
 from pipeline import Pipeline, PipelineCancelled, WORKSPACE, load_checkpoint
+
+
+def _atmos_options(args):
+    return {"atmos_backend": args.atmos_backend, "dee_path": args.dee_path,
+            "dee_profile": args.dee_profile,
+            "cloud_atmos": {"region": args.aws_region, "bucket": args.aws_bucket,
+                            "role_arn": args.aws_role_arn, "profile": args.aws_profile,
+                            "prefix": args.aws_prefix, "allow_upload": args.allow_cloud_upload}}
 
 
 def main(argv=None):
@@ -17,6 +26,8 @@ def main(argv=None):
     parser.add_argument("--auto-double-dolby", action="store_true", help="自动制作杜比视界 8.4 + 真正 Atmos；普通音轨需要已配置的 Atmos 编码器，不允许降级为普通音频")
     parser.add_argument("--auto-free", action="store_true", help="免费本地制作杜比视界 8.4；保留现成 Atmos、无损母版或普通原声音质，不使用云编码")
     parser.add_argument("--bili-one-click", action="store_true", help="一键制作 B站投稿 MP4，自动选择帧率、杜比视界及可用音轨")
+    parser.add_argument("--master-8k120", action="store_true", help="8K120 母版，杜比视界 8.4 与 E-AC-3 JOC / Atmos；NTSC 素材使用 120000/1001 fps")
+    parser.add_argument("--plan", action="store_true", help="配合 --master-8k120 读取素材并打印 JSON 计划，不渲染")
     parser.add_argument("--ai-denoise", action="store_true", help="免费模式可选：用本地神经网络减轻普通单/双声道对白中的噪声")
     parser.add_argument("--music-sr", action="store_true", help="用本地模型补充带宽不足的音乐和视频原声的高频细节")
     ai = parser.add_mutually_exclusive_group()
@@ -58,6 +69,8 @@ def main(argv=None):
     supplied = list(argv if argv is not None else sys.argv[1:])
     explicit = {token.split("=", 1)[0] for token in supplied if token.startswith("-")}
     try:
+        if args.plan and not args.master_8k120:
+            parser.error("--plan 需要 --master-8k120")
         if args.resume:
             from pathlib import Path
             cp = load_checkpoint(Path(args.workspace) / "checkpoint.json")
@@ -70,16 +83,36 @@ def main(argv=None):
             cfg = dict(cp["cfg"], resume=True)
             if cfg.get("atmos_backend") == "aws" and cfg.get("audio_mode") == "atmos_auto":
                 cfg["cloud_atmos"] = dict(cfg.get("cloud_atmos") or {}, allow_upload=args.allow_cloud_upload)
-        elif args.bili_one_click:
+        elif args.bili_one_click or args.master_8k120:
             if not args.input:
                 parser.error("一键制作需要 --input 视频")
-            allowed = {"--bili-one-click", "-i", "--input", "-o", "--output", "--audio", "--workspace",
-                       "--preset", "--crf", "--keep-temp"}
+            allowed = {"-i", "--input", "-o", "--output", "--audio", "--workspace", "--preset", "--crf", "--keep-temp"}
+            if args.master_8k120:
+                allowed.update({"--master-8k120", "--plan", "--atmos-backend", "--dee-path", "--dee-profile",
+                                "--aws-region", "--aws-bucket", "--aws-role-arn", "--aws-profile", "--aws-prefix",
+                                "--allow-cloud-upload"})
+                if args.allow_cloud_upload and args.atmos_backend != "aws":
+                    parser.error("--allow-cloud-upload 仅用于 --atmos-backend aws")
+            else:
+                allowed.add("--bili-one-click")
             if explicit - allowed:
-                parser.error("--bili-one-click 会自动选择交付参数；如需手动调节，请使用其他导出方案")
-            from consumer_picture import make_job
+                parser.error("所选预设与这些选项不兼容：" + ", ".join(sorted(explicit - allowed)))
+            from consumer_picture import make_job, make_master_job
             from quality import inspect_media
-            cfg = make_job(inspect_media(args.input), args.input, args.output, args.audio, args.workspace)
+            builder = make_master_job if args.master_8k120 else make_job
+            source = inspect_media(args.input)
+            cfg = builder(source, args.input, args.output, args.audio, args.workspace)
+            if args.master_8k120:
+                cfg.update(_atmos_options(args))
+                if args.plan:
+                    from consumer_audio import master_audio_plan
+                    from quality import inspect_audio
+                    audio = inspect_audio(args.audio) if args.audio else source
+                    print(json.dumps({"preset": "master-8k120", "route": cfg["route"], "output": cfg["output"],
+                                      "picture": cfg["picture_plan"], "dolby_vision": "8.4",
+                                      "audio": master_audio_plan(audio, bool(args.audio), args.atmos_backend)},
+                                     ensure_ascii=False, indent=2))
+                    return 0
             if "--preset" in explicit:
                 cfg["preset"] = args.preset
             cfg.update(crf=args.crf, auto_clean=not args.keep_temp)
@@ -165,11 +198,7 @@ def main(argv=None):
                    "preset": args.preset, "crf": args.crf, "auto_clean": not args.keep_temp,
                    "workspace": args.workspace}
             if audio_mode == "atmos_auto":
-                cfg.update({"atmos_backend": args.atmos_backend, "dee_path": args.dee_path,
-                            "dee_profile": args.dee_profile,
-                            "cloud_atmos": {"region": args.aws_region, "bucket": args.aws_bucket,
-                                            "role_arn": args.aws_role_arn, "profile": args.aws_profile,
-                                            "prefix": args.aws_prefix, "allow_upload": args.allow_cloud_upload}})
+                cfg.update(_atmos_options(args))
             if args.rpu_mode or args.rpu or (route != "preserve" and color in ("dv81", "dv84")):
                 cfg["rpu_mode"] = args.rpu_mode or ("external" if args.rpu else "auto")
             if args.hdr_remaster is not None:

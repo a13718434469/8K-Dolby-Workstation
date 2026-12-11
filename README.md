@@ -1,4 +1,41 @@
-# B站投稿助手 3.2 / 8K Dolby Workstation
+# 8K Dolby Workstation
+
+[English quick start](README.en.md)
+
+把已有视频做成 8K MP4，并用同目录的 `.quality.json` 核对实际帧率、超分方法、杜比视界元数据和音轨。Windows 桌面支持拖放，命令行支持批处理。
+
+![8K120 母版成片报告，显示超分倍率、帧率和通过校验的 JOC 音轨](assets/master120-result.png)
+
+上图来自一段 0.5 秒的合成测试。输入 12 帧，输出 60 帧，实测 Dolby Vision 8.4 Level 13，逐帧核对 60 份亮度元数据。测试片的第二条音轨是已有的 Atmos，封装前后音频负载哈希一致。可用自己的 JOC 素材[复现测试](#开发与验证)。
+
+| 你想做什么 | 从哪里开始 | 得到什么 |
+| --- | --- | --- |
+| 先看自己的素材怎么处理 | `--master-8k120 --plan` | 读取片源后列出目标尺寸、帧率、插帧方式、缩放方式和 Atmos 要求，全程不渲染 |
+| 制作本地 8K120 双杜比母版 | 桌面选择「8K120 双杜比母版（本机）」或用 `--master-8k120` | 杜比视界 8.4、120 或 120000/1001 fps、E-AC-3 JOC 音轨。需要现有 Atmos 或已配置的编码后端 |
+| 制作 B 站投稿文件 | 桌面默认选项或 `--bili-one-click` | 适合的 SDR 按素材补到 48、50 或 60 fps，音频按源文件和可用编码器处理 |
+
+**先试一次。** 电脑上已有 Python 3.10+ 和 FFmpeg 的 `ffprobe` 时，在本版源码目录运行下面的命令。随附的 1 秒示例由 FFmpeg 测试图和正弦音生成，预览只用 Python 标准库，无需下载模型。
+
+```powershell
+python cli.py --master-8k120 -i assets/preview-24fps.mp4 --plan
+```
+
+示例的 `output_fps` 应为 `120`，普通 AAC 音轨会显示 `encode_atmos`。换成自己的素材后，`copy_joc` 表示可复制已有 Atmos，`missing_audio` 表示需要另配音轨。
+
+逐行 1080p24、8-bit SDR 素材可按运动轨迹插到 120 fps。24000/1001 fps 素材以 120000/1001 fps 输出。4K 源走高精度缩放，适合的低分辨率 SDR 会尝试 Real-ESRGAN。预览显示计划，成片报告记录实际结果。低帧率 HDR / 10-bit 素材可使用投稿或高级转码流程。预设启用 FFmpeg 切镜检测，对需要逐帧对齐硬切的素材，请核对切点附近的合成帧。
+
+**开始渲染。** 在 Windows x64 安装项目运行环境，然后指定片源和匹配的 Atmos 音轨。若 Atmos 就在视频中，省略 `--audio`。从普通音轨制作新的 JOC 需要配置编码后端。[Atmos 配置与验收](ATMOS_SETUP.md)
+
+```powershell
+.\setup.bat -CoreOnly
+.\.venv\Scripts\python.exe cli.py --master-8k120 -i "clip.mp4" --audio "soundtrack.eac3" -o "master.mp4"
+```
+
+## B 站投稿流程
+
+拖入一个视频或单集 B站离线 ZIP，即可生成投稿 MP4。独立音轨可以和视频一起拖入。对符合条件的 1080p、24 帧、16:9 SDR 视频，有兼容 NVIDIA GPU 时使用两级 Anime4K，从 1080p 到 4K 再到 8K，运动补帧至 48 fps，以 600 尼特为高光目标制作杜比视界 8.4。成片报告会列出实际使用的模型、测量方式与音轨。
+
+默认在本机制作。要使用自己的远端工作站，在远端解压同一份 Windows 便携包，按照 [远端配对说明](remote_worker/README.md) 配对一次。此后拖入素材会自动使用配对的服务器，并将经校验的成片取回所选目录。关闭窗口后，重新拖入同一素材可继续取回已提交的任务。
 
 适合放大的 8-bit SDR 素材会优先调用官方预训练的 [Real-ESRGAN x4plus](https://github.com/xinntao/Real-ESRGAN) 进行 4 倍模型推理，再适配 8K 画布。便携版内置推理程序及权重。结果页显示实际使用的方法；模型推测出的纹理与原始拍摄细节可能有差异。已调色的 HDR / 杜比视界素材使用高精度处理，保留原有色彩信息。
 
@@ -289,6 +326,8 @@ python -m unittest discover -s tests -v
 
 # 可选：真实 8K / 120fps HDR10 单帧编码，需额外内存
 $env:DOLBY_RUN_8K_SMOKE = '1'
+# 完整回归使用带画面的 MP4，时长至少 3 秒，首条音轨为 JOC
+$env:DOLBY_ATMOS_FIXTURE = 'D:\Media\clip-with-atmos.mp4'
 python -m unittest discover -s tests -p test_8k.py -v
 ```
 

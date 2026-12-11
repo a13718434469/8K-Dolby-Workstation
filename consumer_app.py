@@ -1,5 +1,6 @@
 """Desktop entry point for creating a Bilibili submission from a video."""
 import argparse
+from contextlib import ExitStack
 import json
 import os
 import sys
@@ -10,13 +11,23 @@ from pathlib import Path
 
 from PyQt5.QtCore import Qt, QStandardPaths, QThread, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import QDesktopServices, QFont
-from PyQt5.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel,
+from PyQt5.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
                              QMainWindow, QProgressBar, QPushButton, QVBoxLayout, QWidget)
 
 from app_identity import configure_application
+from bili_archive import prepared_inputs
 from consumer_picture import make_job
 from pipeline import Pipeline, PipelineCancelled, find_tool
 from quality import inspect_audio, inspect_media, QualityError
+from remote_worker.client import active_profile
+
+
+def idle_location():
+    try:
+        profile = active_profile()
+    except (OSError, ValueError):
+        return "远端配对设置无法读取。"
+    return f"由已配对的工作站 {profile['host']} 制作，完成后自动取回。" if profile else "在本机制作，完成后可直接打开成片。"
 
 
 def choose_inputs(paths, soundtrack=None, cancel=None):
@@ -46,14 +57,15 @@ def choose_inputs(paths, soundtrack=None, cancel=None):
     return video, audio, info
 
 
-def next_output(folder, video):
+def next_output(folder, video, master=False):
     stem = Path(video).stem
+    title = "8K120_双杜比母版" if master else "B站投稿"
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     index = 1
     while True:
         suffix = "" if index == 1 else f"_{index}"
-        path = folder / f"{stem}_B站投稿{suffix}.mp4"
+        path = folder / f"{stem}_{title}{suffix}.mp4"
         if not path.exists() and not Path(str(path) + ".quality.json").exists():
             return path
         index += 1
@@ -67,10 +79,13 @@ class ExportThread(QThread):
     completed = pyqtSignal(str, object)
     failed = pyqtSignal(str)
 
-    def __init__(self, paths, audio, destination, parent=None):
+    def __init__(self, paths, audio, destination, parent=None, *, master=False):
         super().__init__(parent)
         self.paths, self.audio, self.destination = paths, audio, destination
+        self.master = master
         self.cancel_event = threading.Event()
+        self.detached = threading.Event()
+        self.using_remote = False
         self.pipeline = None
 
     def cancel(self):
@@ -79,28 +94,37 @@ class ExportThread(QThread):
             self.pipeline.cancel()
 
     def run(self):
+        scratch_inputs = ExitStack()
         try:
-            video, audio, info = choose_inputs(self.paths, self.audio, self.cancel_event)
+            paths = scratch_inputs.enter_context(prepared_inputs(self.paths, self.cancel_event, self.stage_text.emit))
+            video, audio, info = choose_inputs(paths, self.audio, self.cancel_event)
             if self.cancel_event.is_set():
                 raise PipelineCancelled("已取消")
             if not video:
                 self.audio_selected.emit(audio)
                 return
-            output = next_output(self.destination, video)
-            with tempfile.TemporaryDirectory(prefix="bili-export-") as scratch:
-                cfg = make_job(info, video, str(output), audio=audio, workspace=scratch)
-                plan = cfg["picture_plan"]
-                from consumer_audio import select_tracks
-                external = inspect_audio(audio, ffprobe=find_tool("ffprobe"), cancel_event=self.cancel_event) if audio else None
-                tracks = select_tracks(info["audio_streams"], external["audio_streams"] if external else None)
-                if not tracks:
-                    sound = "视频没有声音，本次将生成静音投稿文件。"
-                elif any(t["plan"].get("joc") for t in tracks):
-                    sound = "检测到 Atmos，正在准备立体声和全景声两条音轨。"
-                elif os.getenv("DOLBY_DEE_PATH") and os.getenv("DOLBY_DEE_PROFILE"):
-                    sound = "正在准备主音轨，并尝试使用本机编码服务制作 Atmos。"
+            output = next_output(self.destination, video, self.master)
+            profile = None if self.master else active_profile()
+            if profile:
+                from remote_delivery import export
+                self.using_remote = True
+                self.plan_text.emit(f"使用远端工作站 {profile['host']}。成片将自动保存到所选文件夹。")
+                originals = [*self.paths] + ([self.audio] if self.audio else [])
+                result = export(profile, video, audio, originals, output, self.cancel_event,
+                                self.detached, self.stage_text.emit, self.progress_value.emit)
+                report = json.loads(Path(str(result) + ".quality.json").read_text(encoding="utf8"))
+                self.completed.emit(str(result), report)
+                return
+            with tempfile.TemporaryDirectory(prefix="bili-export-", dir=output.parent if self.master else None) as scratch:
+                if self.master:
+                    from consumer_picture import make_master_job
+                    cfg = make_master_job(info, video, str(output), audio=audio, workspace=scratch)
+                    cfg.update(dee_path=os.getenv("DOLBY_DEE_PATH", ""), dee_profile=os.getenv("DOLBY_DEE_PROFILE", ""))
+                    sound = "双杜比母版需要通过 JOC 音轨校验。"
                 else:
-                    sound = "本次制作主音轨。素材未含可用 Atmos，本机也未配置全景声编码服务。"
+                    cfg = make_job(info, video, str(output), audio=audio, workspace=scratch)
+                    sound = self.submission_audio_plan(info, audio)
+                plan = cfg["picture_plan"]
                 self.plan_text.emit(plan["detail"] + "。\n" + sound)
                 self.stage_text.emit(f"{Path(video).name}　·　{cfg['width']} × {cfg['height']}　·　{plan['output_fps']} fps")
                 def stage(name, *_):
@@ -121,9 +145,23 @@ class ExportThread(QThread):
                 self.completed.emit(str(result), report)
         except Exception as exc:
             self.failed.emit("已取消制作，可以重新拖入视频。" if self.cancel_event.is_set() else str(exc))
+        finally:
+            scratch_inputs.close()
+
+    def submission_audio_plan(self, info, audio):
+        from consumer_audio import select_tracks
+        external = inspect_audio(audio, ffprobe=find_tool("ffprobe"), cancel_event=self.cancel_event) if audio else None
+        tracks = select_tracks(info["audio_streams"], external["audio_streams"] if external else None)
+        if not tracks:
+            return "视频没有声音，本次将生成静音投稿文件。"
+        if any(t["plan"].get("joc") for t in tracks):
+            return "检测到 Atmos，正在准备立体声和全景声两条音轨。"
+        if os.getenv("DOLBY_DEE_PATH") and os.getenv("DOLBY_DEE_PROFILE"):
+            return "正在准备主音轨，并尝试使用本机编码服务制作 Atmos。"
+        return "本次制作主音轨。素材未含可用 Atmos，本机也未配置全景声编码服务。"
 
 
-def result_lines(report):
+def result_lines(report, master=False):
     if not report:
         return "成片已保存。本地格式报告未能读取。"
     media = report.get("media", {})
@@ -138,6 +176,10 @@ def result_lines(report):
     enhancement = report.get("export", {}).get("video_super_resolution") or {}
     if enhancement.get("detail"):
         lines.append(enhancement["detail"])
+    if master:
+        confirmed = media.get("atmos") == "confirmed" and media.get("audio_codec") == "eac3"
+        lines.append("杜比全景声　·　已校验 E-AC-3 JOC 音轨" if confirmed else "报告缺少 E-AC-3 JOC 音轨验证结果")
+        return "\n".join(lines)
     if audio.get("atmos"):
         lines.append("杜比全景声　·　已校验 Atmos 音轨")
     else:
@@ -185,11 +227,16 @@ class SubmissionWindow(QMainWindow):
         self.heading = QLabel("制作 8K 杜比视界视频")
         self.heading.setObjectName("heading")
         body.addWidget(self.heading)
-        self.message = QLabel("将视频拖到这里，即可自动生成投稿 MP4。")
+        self.mode = QComboBox()
+        self.mode.setAccessibleName("制作目标")
+        self.mode.addItem("B站投稿", False)
+        self.mode.addItem("8K120 双杜比母版（本机）", True)
+        body.addWidget(self.mode)
+        self.message = QLabel("拖入视频或 B站离线 ZIP，即可生成投稿 MP4。")
         self.message.setWordWrap(True)
         self.message.setTextFormat(Qt.PlainText)
         body.addWidget(self.message)
-        self.detail = QLabel("横屏输出 7680 × 4320，竖屏输出 4320 × 7680。声轨根据素材自动处理。")
+        self.detail = QLabel(idle_location())
         self.detail.setWordWrap(True)
         self.detail.setTextFormat(Qt.PlainText)
         self.detail.setObjectName("detail")
@@ -227,6 +274,7 @@ class SubmissionWindow(QMainWindow):
         tail.addWidget(self.change_folder)
         body.addLayout(tail)
         self.refresh_path()
+        self.mode.currentIndexChanged.connect(self.refresh_mode)
         self.clock = QTimer(self)
         self.clock.setInterval(1000)
         self.clock.timeout.connect(self.show_elapsed)
@@ -279,12 +327,24 @@ class SubmissionWindow(QMainWindow):
     def reset_idle(self):
         self.exported = None
         self.soundtrack = ""
-        self.heading.setText("制作 8K 杜比视界视频")
         self.primary.setText("选择视频并生成")
         self.add_sound.setText("添加独立音轨…")
         self.folder.hide()
-        self.detail.setText("横屏输出 7680 × 4320，竖屏输出 4320 × 7680。声轨根据素材自动处理。")
-        self.message.setText("将视频拖到这里，即可自动生成投稿 MP4。")
+        self.refresh_mode()
+
+    def refresh_mode(self):
+        if self.exported:
+            self.exported = None
+            self.soundtrack = ""
+            self.primary.setText("选择视频并生成")
+            self.add_sound.setText("添加独立音轨…")
+            self.folder.hide()
+        master = self.mode.currentData()
+        self.heading.setText("制作 8K120 双杜比母版" if master else "制作 8K 杜比视界视频")
+        self.detail.setText("在本机制作，需要已有 JOC 音轨或已配置的 Atmos 编码器。" if master else idle_location())
+        if not self.soundtrack:
+            self.message.setText("拖入视频或 B站离线 ZIP，即可制作母版 MP4。" if master else
+                                 "拖入视频或 B站离线 ZIP，即可生成投稿 MP4。")
 
     def dragEnterEvent(self, event):
         if not self.worker and event.mimeData().hasUrls() and all(u.isLocalFile() for u in event.mimeData().urls()):
@@ -305,17 +365,18 @@ class SubmissionWindow(QMainWindow):
             return
         if self.exported:
             self.reset_idle()
-        self.heading.setText("正在制作投稿文件")
+        master = self.mode.currentData()
+        self.heading.setText("正在制作 8K120 双杜比母版" if master else "正在制作投稿文件")
         self.message.setText("读取素材…")
         self.detail.setText("可以继续使用电脑，完成后在这里打开成片。")
         self.bar.setRange(0, 0)
         self.bar.show()
         self.started_at = time.monotonic()
-        for w in (self.primary, self.add_sound, self.folder, self.change_folder):
+        for w in (self.primary, self.add_sound, self.folder, self.change_folder, self.mode):
             w.hide()
         self.stop.setEnabled(True)
         self.stop.show()
-        job = ExportThread(paths, self.soundtrack, self.destination, self)
+        job = ExportThread(paths, self.soundtrack, self.destination, self, master=master)
         self.worker = job
         job.stage_text.connect(self.message.setText)
         job.plan_text.connect(self.detail.setText)
@@ -340,9 +401,13 @@ class SubmissionWindow(QMainWindow):
 
     def done(self, path, report):
         self.exported = Path(path)
-        self.heading.setText("投稿文件已保存")
+        master = self.mode.currentData()
+        self.heading.setText("母版已保存" if master else "投稿文件已保存")
         self.message.setText(self.exported.name)
-        self.detail.setText(result_lines(report) + "\n\n投稿时按成片音轨勾选相应音质选项；标识以 B站转码后的播放器为准。")
+        detail = result_lines(report, master)
+        if not master:
+            detail += "\n\n投稿时按成片音轨勾选相应音质选项；标识以 B站转码后的播放器为准。"
+        self.detail.setText(detail)
         self.primary.setText("播放成片")
         self.add_sound.setText("再做一个视频")
         self.folder.show()
@@ -361,7 +426,7 @@ class SubmissionWindow(QMainWindow):
         self.clock.stop()
         self.bar.hide()
         self.stop.hide()
-        for w in (self.primary, self.add_sound, self.change_folder):
+        for w in (self.primary, self.add_sound, self.change_folder, self.mode):
             w.show()
         self.refresh_path()
         if job:
@@ -378,7 +443,11 @@ class SubmissionWindow(QMainWindow):
     def closeEvent(self, event):
         if self.worker:
             self.closing = True
-            self.stop_work()
+            if self.worker.using_remote:
+                self.worker.detached.set()
+                self.message.setText("正在保存远端任务，稍后可再次拖入素材取回。")
+            else:
+                self.stop_work()
             event.ignore()
         else:
             event.accept()
