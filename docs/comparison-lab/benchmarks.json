@@ -32,7 +32,54 @@
       "output_size_bytes": 23406945,
       "sr_model": "realesrgan-x4plus",
       "package_sha256": "b5c9afe093309670b4056bb081f8545dc7123d9d0ade42aba8e03cd75437d247",
-      "output_sha256": "ca2c6a462e82df411960e273ec72b4feca6d40da9139379cf87077d9a1e810c9"
+      "output_sha256": "ca2c6a462e82df411960e273ec72b4feca6d40da9139379cf87077d9a1e810c9",
+      "supplementary_gpu_samples": 1042,
+      "supplementary_gpu_peak_mib": 4411
+    },
+    {
+      "platform": "Windows-11-10.0.26200-SP0",
+      "cpu": "Intel(R) Core(TM) Ultra 9 285K",
+      "gpu": "NVIDIA GeForce RTX 5090",
+      "dedicated_memory_total_mib": 32607,
+      "driver": "621.40",
+      "gpu_memory_idle_mib": 25916,
+      "gpu_memory_sampled_peak_mib": 27659,
+      "gpu_sampler_period_seconds": 0.5,
+      "scratch_sampler_period_seconds": 0.5,
+      "elapsed_seconds": 397.738,
+      "scratch_logical_sampled_peak_bytes": 80076516,
+      "exit_code": 0,
+      "gpu_samples": 683,
+      "verified_output": {
+        "width": 7680,
+        "height": 4320,
+        "fps": 120.0,
+        "total_frames": 240,
+        "dv_profile": 8,
+        "dv_compatibility": 4,
+        "audio_codec": "aac"
+      },
+      "output_size_bytes": 23405828,
+      "sr_model": "realesrgan-x4plus",
+      "package_sha256": "f30909912ccfd516947d63929b134791dbd03e012f3acfec23ef529420c1d3f4",
+      "output_sha256": "40be238fe4d568e26a166636c6301cbf8ba87f1306410b2f7f8dc34aca53d654",
+      "supplementary_gpu_samples": 720,
+      "supplementary_gpu_peak_mib": 27655
     }
-  ]
+  ],
+  "matching_components_sha256": {
+    "cli.py": "af019f9d6e484709e810ed570434e6dfe71bc4e3dd6a9190bcde415f2c7b33b0",
+    "consumer_picture.py": "95a8ed8fc1005ecf44ed50d65f073ffcf48410ef7a3adfb75a8ef470266f2ed1",
+    "pipeline.py": "d28a6447ff6dcbb4b5e496bd38f6af48376f85a9e3e3c2986cca8ec0dae3fc9b",
+    "quality.py": "b985027a8e6edaf4d413faec26a2c3ec3e7f32a59e345bf4e600b345b09b821d",
+    "video_sr.py": "0317bf3a3e63e61e674918fe6dd26cdab422f97400c415e89cdfd9906c69f497",
+    "dolby_analysis.py": "20853f1cd149924da946a1ac461cdbf8f1dabbe1f0ddddf16d1c9d7850fce1cb",
+    "hdr_remaster.py": "6e21f2cd50b6b2d80f14aa55821dfc7fccf04df50cabeab83a5a51014de6d71b",
+    "tools/dovi_tool.exe": "8cd1262b4edac2df219448d3450ff8e810c775e8025cdbe5e031d8f5efd55db8",
+    "tools/ffmpeg.exe": "84ccb2ab81f786780a507556dddf36e8d4691e8fbf7de71add9abf8d13fb7367",
+    "tools/ffprobe.exe": "763b52aef229b89b5dc422a4b4f62154c8fc28a125f4aa63dcdcf0ecd3086173",
+    "tools/realesrgan-ncnn-vulkan.exe": "07e49f7cbb4ede01ae4dd4c399d3a7e5846e3d2085c3128eff881e55cb7b1a0c",
+    "tools/models/realesrgan-x4plus.bin": "713ee713b0353afaa27976f0563a64a5043bd70b9bd8936c2e26e25ebcdbcddf",
+    "tools/models/realesrgan-x4plus.param": "35330ececcea33b6c397a72548e788d5d53becee4734c50b7fada36e89f10a86"
+  }
 }
