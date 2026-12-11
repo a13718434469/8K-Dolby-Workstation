@@ -27,8 +27,8 @@ function Get-ToolDefinitions {
     @(
         @{
             Name = 'FFmpeg'; Exe = 'ffmpeg.exe'; Core = $true
-            Url = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip'
-            ChecksumUrl = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/checksums.sha256'
+            Url = 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build.zip'
+            Sha256 = 'f9a83be8f97b8989a223a15e4af234accd0842bacf7c126af5a3aae759785e48'
             Files = @('ffmpeg.exe', 'ffprobe.exe')
         },
         @{
@@ -51,6 +51,7 @@ function Get-ToolDefinitions {
         @{
             Name = 'dovi_tool'; Exe = 'dovi_tool.exe'; Core = $true
             Url = 'https://github.com/quietvoid/dovi_tool/releases/download/2.3.4/dovi_tool-2.3.4-x86_64-pc-windows-msvc.zip'
+            Sha256 = '0d9733d311dfe49f9dca0c350f7e6d978182673d333c6f07f7365daf9e6c81eb'
             Files = @('dovi_tool.exe')
         }
     }
@@ -66,17 +67,6 @@ function Install-ToolBundle {
     if ($Definition.ContainsKey('Sha256') -and (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $Definition.Sha256) {
         throw "Unexpected $($Definition.Name) archive checksum; retry the download."
     }
-    if ($Definition.ContainsKey('ChecksumUrl')) {
-        $checksums = Join-Path $stage 'checksums.sha256'
-        Invoke-WebRequest -Uri $Definition.ChecksumUrl -OutFile $checksums -UseBasicParsing -TimeoutSec 120
-        $assetName = [System.Uri]::UnescapeDataString(([uri]$Definition.Url).Segments[-1])
-        $line = Get-Content -LiteralPath $checksums | Where-Object { $_ -match ('\s+\*?' + [regex]::Escape($assetName) + '$') } | Select-Object -First 1
-        if (-not $line) { throw "FFmpeg release checksum entry is missing; retry setup." }
-        $expected = ($line -split '\s+')[0]
-        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
-            throw "FFmpeg checksum mismatch. No files from this download were installed. Retry setup."
-        }
-    }
     $expanded = Join-Path $stage 'expanded'
     Expand-Archive -LiteralPath $archive -DestinationPath $expanded
     $executables = @(Get-ChildItem -LiteralPath $expanded -Recurse -File -Filter $Definition.Exe)
@@ -89,14 +79,10 @@ function Install-ToolBundle {
     foreach ($item in Get-ChildItem -LiteralPath $bundle) {
         Copy-Item -LiteralPath $item.FullName -Destination $ToolsDir -Recurse -Force
     }
-    # FFmpeg keeps its license beside bin/, rather than beside ffmpeg.exe.
-    $licenseDir = Join-Path (Split-Path -Parent $bundle) 'doc'
-    if ($Definition.Name -eq 'FFmpeg' -and (Test-Path -LiteralPath $licenseDir)) {
+    if ($Definition.Name -eq 'FFmpeg') {
         $destination = Join-Path $ToolsDir 'licenses/ffmpeg'
         New-Item -ItemType Directory -Path $destination -Force | Out-Null
-        Get-ChildItem -LiteralPath $licenseDir -File | Where-Object { $_.Name -match 'license|copying' } | ForEach-Object {
-            Copy-Item -LiteralPath $_.FullName -Destination $destination -Force
-        }
+        Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $bundle) 'LICENSE') -Destination $destination -Force
     }
 }
 
