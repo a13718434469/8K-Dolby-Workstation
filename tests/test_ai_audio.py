@@ -19,7 +19,8 @@ FFPROBE = shutil.which("ffprobe")
 def run(args, cwd=None):
     result = subprocess.run([str(v) for v in args], cwd=cwd, capture_output=True, timeout=45)
     if result.returncode:
-        raise AssertionError(result.stderr.decode("utf-8", errors="replace"))
+        raise AssertionError(f"{args[0]} exited with {result.returncode}: "
+                             + result.stderr.decode("utf-8", errors="replace"))
     return (result.stdout + result.stderr).decode("utf-8", errors="replace")
 
 

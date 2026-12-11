@@ -27,8 +27,9 @@ function Get-ToolDefinitions {
     @(
         @{
             Name = 'FFmpeg'; Exe = 'ffmpeg.exe'; Core = $true
-            Url = 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build.zip'
-            Sha256 = 'f9a83be8f97b8989a223a15e4af234accd0842bacf7c126af5a3aae759785e48'
+            # Use the same full build as the portable distribution (packaging/BUILD.md).
+            Url = 'https://github.com/GyanD/codexffmpeg/releases/download/2026-04-19-git-de18feb0f0/ffmpeg-2026-04-19-git-de18feb0f0-full_build.zip'
+            Sha256 = '38b7606ecc84684a0d052393ae39d587a901bfd5e9c30e0acb6667133907f3da'
             Files = @('ffmpeg.exe', 'ffprobe.exe')
         },
         @{
