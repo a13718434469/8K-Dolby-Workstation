@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing Git tag with the candidate ZIP and its SHA-256 file
+        description: Release or draft containing the candidate ZIP and its SHA-256 file
         required: true
         type: string
   release:
@@ -52,7 +52,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          # A draft can be checked against the dispatched commit before its tag is published.
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || env.RELEASE_TAG }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
