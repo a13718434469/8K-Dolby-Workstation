@@ -1,0 +1,120 @@
+{
+  "files": {
+    "source": {
+      "width": 384,
+      "height": 216,
+      "fps": "24/1",
+      "frames": 48,
+      "audio": "aac",
+      "dv_profile": null,
+      "compatibility": null,
+      "level": null,
+      "sha256": "2540deeca56eb03606213eabccb4b870026623fb2411bfa302092f05fe7d1f95",
+      "audio_adts_sha256": "896d78c7ec85aad3a9cac26e6bf3f4fe021210b6bf5ba982194f9279bd6cabf1"
+    },
+    "export": {
+      "width": 7680,
+      "height": 4320,
+      "fps": "120/1",
+      "frames": 240,
+      "audio": "aac",
+      "dv_profile": 8,
+      "compatibility": 4,
+      "level": 13,
+      "sha256": "ca2c6a462e82df411960e273ec72b4feca6d40da9139379cf87077d9a1e810c9",
+      "audio_adts_sha256": "896d78c7ec85aad3a9cac26e6bf3f4fe021210b6bf5ba982194f9279bd6cabf1"
+    }
+  },
+  "cut_source_frames": [
+    18,
+    34,
+    39,
+    44
+  ],
+  "cut_output_frames": [
+    90,
+    170,
+    195,
+    220
+  ],
+  "source_cut_pts_seconds": [
+    0.75,
+    1.416667,
+    1.625,
+    1.833333
+  ],
+  "output_cut_pts_seconds": [
+    0.75,
+    1.416667,
+    1.625,
+    1.833333
+  ],
+  "mixed_marker_frames": [],
+  "motion": {
+    "fine_lines": {
+      "intermediate_frames_scored": 72,
+      "mean_tolerant_edge_f1": 0.9986,
+      "mean_source_hold_f1": 0.9876,
+      "worst_frame": 89,
+      "worst_f1": 0.9782,
+      "crop_xywh": [
+        72,
+        60,
+        112,
+        64
+      ],
+      "interior_worst_frame": 58,
+      "interior_worst_f1": 0.9997,
+      "interior_crop_xywh": [
+        224,
+        72,
+        112,
+        64
+      ]
+    },
+    "occlusion": {
+      "intermediate_frames_scored": 64,
+      "mean_tolerant_edge_f1": 0.9607,
+      "mean_source_hold_f1": 0.883,
+      "worst_frame": 169,
+      "worst_f1": 0.8901,
+      "crop_xywh": [
+        260,
+        56,
+        112,
+        64
+      ],
+      "interior_worst_frame": 147,
+      "interior_worst_f1": 0.9367,
+      "interior_crop_xywh": [
+        192,
+        52,
+        112,
+        64
+      ]
+    }
+  },
+  "pipeline": {
+    "decode_verified": true,
+    "cut_protection": {
+      "detected_cuts": 5,
+      "held_output_frames": 25
+    },
+    "cadence": "motion_interpolation",
+    "inference": {
+      "applied": true,
+      "model": "realesrgan-x4plus",
+      "model_output_size": [
+        1536,
+        864
+      ],
+      "output_size": [
+        7680,
+        4320
+      ],
+      "inferred_frames": 216,
+      "reused_frames": 24,
+      "weights_sha256": "713ee713b0353afaa27976f0563a64a5043bd70b9bd8936c2e26e25ebcdbcddf"
+    }
+  }
+}

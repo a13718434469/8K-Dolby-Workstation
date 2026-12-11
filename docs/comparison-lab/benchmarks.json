@@ -1,0 +1,38 @@
+{
+  "source_sha256": "2540deeca56eb03606213eabccb4b870026623fb2411bfa302092f05fe7d1f95",
+  "command_options": [
+    "--master-8k120",
+    "--audio-mode",
+    "copy"
+  ],
+  "runs": [
+    {
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu": "12th Gen Intel(R) Core(TM) i9-12900H",
+      "gpu": "NVIDIA GeForce RTX 3070 Ti Laptop GPU",
+      "dedicated_memory_total_mib": 8192,
+      "driver": "616.92",
+      "gpu_memory_idle_mib": 2608,
+      "gpu_memory_sampled_peak_mib": 4411,
+      "gpu_sampler_period_seconds": 0.5,
+      "scratch_sampler_period_seconds": 0.5,
+      "elapsed_seconds": 1130.779,
+      "scratch_logical_sampled_peak_bytes": 80174989,
+      "exit_code": 0,
+      "gpu_samples": 1639,
+      "verified_output": {
+        "width": 7680,
+        "height": 4320,
+        "fps": 120.0,
+        "total_frames": 240,
+        "dv_profile": 8,
+        "dv_compatibility": 4,
+        "audio_codec": "aac"
+      },
+      "output_size_bytes": 23406945,
+      "sr_model": "realesrgan-x4plus",
+      "package_sha256": "b5c9afe093309670b4056bb081f8545dc7123d9d0ade42aba8e03cd75437d247",
+      "output_sha256": "ca2c6a462e82df411960e273ec72b4feca6d40da9139379cf87077d9a1e810c9"
+    }
+  ]
+}
