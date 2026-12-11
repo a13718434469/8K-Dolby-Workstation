@@ -9,11 +9,13 @@ import threading
 import time
 from pathlib import Path
 
-from PyQt5.QtCore import Qt, QStandardPaths, QThread, QTimer, QUrl, pyqtSignal
-from PyQt5.QtGui import QDesktopServices, QFont
-from PyQt5.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
-                             QMainWindow, QProgressBar, QPushButton, QVBoxLayout, QWidget)
+from PyQt5.QtCore import Qt, QSettings, QStandardPaths, QThread, QTimer, QUrl, pyqtSignal
+from PyQt5.QtGui import QDesktopServices, QFont, QKeySequence
+from PyQt5.QtWidgets import (QApplication, QBoxLayout, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
+                             QLabel, QMainWindow, QProgressBar, QScrollArea, QShortcut, QSizePolicy,
+                             QTabBar, QVBoxLayout, QWidget)
 
+from glass_ui import GlassButton, GlassStage, StudioSurface, action_icon
 from app_identity import configure_application
 from bili_archive import prepared_inputs
 from consumer_picture import make_job
@@ -192,131 +194,274 @@ def result_lines(report, master=False):
     return "\n".join(lines)
 
 
+class ModeTabs(QTabBar):
+    def currentData(self):
+        return self.tabData(self.currentIndex())
+
+    def findData(self, value):
+        return next((i for i in range(self.count()) if self.tabData(i) == value), -1)
+
+
+class PathLabel(QLabel):
+    """Keep the drive and the folder or filename visible when space is limited."""
+    def setText(self, text):
+        self.path = None
+        self.setToolTip("")
+        self.setAccessibleName("")
+        super().setText(text)
+
+    def setPath(self, path):
+        self.path = str(path)
+        self.setToolTip(self.path)
+        self.setAccessibleName(self.path)
+        self.fitPath()
+
+    def fitPath(self):
+        super().setText(self.fontMetrics().elidedText(self.path, Qt.ElideMiddle, self.contentsRect().width()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if getattr(self, "path", None) is not None:
+            self.fitPath()
+
+
+def info_label(name, kind=QLabel):
+    label = kind()
+    label.setMinimumWidth(1)
+    label.setWordWrap(True)
+    label.setTextFormat(Qt.PlainText)
+    label.setObjectName(name)
+    return label
+
+
 class SubmissionWindow(QMainWindow):
     def __init__(self, destination=None):
         super().__init__()
-        self.setWindowTitle("B站投稿助手")
+        self.setWindowTitle("8K 杜比工作站")
         self.setAcceptDrops(True)
-        self.resize(1100, 730)
-        self.destination = Path(destination or (Path(QStandardPaths.writableLocation(QStandardPaths.MoviesLocation)
-                                                    or Path.home() / "Videos") / "B站投稿"))
+        self.resize(1000, 680)
+        self.settings = QSettings("DolbyWorkstationCommunity", "Dolby Workstation")
+        self.remember_folder = destination is None
+        remembered = self.settings.value("export/folder", "", type=str) if self.remember_folder else ""
+        movies = QStandardPaths.writableLocation(QStandardPaths.MoviesLocation) or Path.home() / "Videos"
+        self.destination = Path(destination or (remembered if remembered and Path(remembered).is_dir()
+                                                else Path(movies) / "B站投稿"))
         self.soundtrack = ""
         self.exported = None
         self.worker = None
         self.closing = False
         self.started_at = 0
-        outer = QWidget()
-        self.setCentralWidget(outer)
-        page = QVBoxLayout(outer)
-        page.setContentsMargins(30, 18, 30, 18)
-        page.addStretch()
-        panel = QFrame()
-        panel.setObjectName("panel")
-        panel.setMaximumWidth(850)
-        panel.setMinimumWidth(480)
-        panel.setSizePolicy(7, 5)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        row.addWidget(panel, 9)
-        row.addStretch(1)
-        page.addLayout(row)
-        page.addStretch()
-        body = QVBoxLayout(panel)
-        body.setContentsMargins(38, 28, 38, 28)
-        body.setSpacing(12)
-        self.heading = QLabel("制作 8K 杜比视界视频")
-        self.heading.setObjectName("heading")
-        body.addWidget(self.heading)
-        self.mode = QComboBox()
-        self.mode.setAccessibleName("制作目标")
-        self.mode.addItem("B站投稿", False)
-        self.mode.addItem("8K120 双杜比母版（本机）", True)
-        body.addWidget(self.mode)
-        self.message = QLabel("拖入视频或 B站离线 ZIP，即可生成投稿 MP4。")
-        self.message.setWordWrap(True)
-        self.message.setTextFormat(Qt.PlainText)
-        body.addWidget(self.message)
-        self.detail = QLabel(idle_location())
-        self.detail.setWordWrap(True)
-        self.detail.setTextFormat(Qt.PlainText)
-        self.detail.setObjectName("detail")
-        body.addWidget(self.detail)
-        self.bar = QProgressBar()
-        self.bar.setTextVisible(False)
-        self.bar.setMaximumHeight(8)
-        body.addWidget(self.bar)
-        self.bar.hide()
-        action = QHBoxLayout()
-        self.primary = QPushButton("选择视频并生成")
-        self.primary.setObjectName("primary")
-        self.primary.clicked.connect(self.choose_video)
-        self.add_sound = QPushButton("添加独立音轨…")
-        self.add_sound.clicked.connect(self.choose_sound)
-        self.stop = QPushButton("取消制作")
-        self.stop.clicked.connect(self.stop_work)
-        self.folder = QPushButton("打开所在文件夹")
-        self.folder.clicked.connect(self.open_folder)
-        for button in (self.primary, self.add_sound, self.stop, self.folder):
-            action.addWidget(button)
-        action.addStretch()
-        body.addLayout(action)
-        self.folder.hide()
-        self.stop.hide()
-        self.save_label = QLabel()
-        self.save_label.setTextFormat(Qt.PlainText)
-        self.save_label.setWordWrap(True)
-        self.save_label.setObjectName("path")
-        self.change_folder = QPushButton("更改保存位置…")
-        self.change_folder.setFlat(True)
-        self.change_folder.clicked.connect(self.choose_folder)
-        tail = QHBoxLayout()
-        tail.addWidget(self.save_label, 1)
-        tail.addWidget(self.change_folder)
-        body.addLayout(tail)
+        self.error_text = ""
+        self.drag_heading = None
+        self.setup_ui()
         self.refresh_path()
-        self.mode.currentIndexChanged.connect(self.refresh_mode)
+        self.refresh_mode()
+        self.mode.currentChanged.connect(self.refresh_mode)
         self.clock = QTimer(self)
         self.clock.setInterval(1000)
         self.clock.timeout.connect(self.show_elapsed)
+
+    def setup_ui(self):
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.NoFrame)
+        self.setCentralWidget(scroll)
+        outer = StudioSurface()
+        scroll.setWidget(outer)
+        page = QHBoxLayout(outer)
+        page.setContentsMargins(18, 22, 18, 22)
+        panel = QWidget()
+        panel.setMaximumWidth(940)
+        page.addStretch()
+        page.addWidget(panel, 100)
+        page.addStretch()
+        body = QVBoxLayout(panel)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(14)
+        body.addStretch()
+
+        self.header = QBoxLayout(QBoxLayout.LeftToRight)
+        self.header.setSpacing(10)
+        brand = QLabel("8K 杜比工作站")
+        brand.setObjectName("brand")
+        self.header.addWidget(brand, 1)
+        self.mode = ModeTabs()
+        self.mode.setAccessibleName("制作目标")
+        self.mode.setExpanding(False)
+        self.mode.setDrawBase(False)
+        self.mode.setFocusPolicy(Qt.StrongFocus)
+        for title, master in (("B站投稿", False), ("8K120 双杜比母版", True)):
+            self.mode.setTabData(self.mode.addTab(title), master)
+        self.mode.setTabToolTip(0, "按片源选择投稿帧率与音轨")
+        self.mode.setTabToolTip(1, "在本机制作 8K120 母版，并校验 Atmos 音轨")
+        self.header.addWidget(self.mode, 0, Qt.AlignLeft)
+        body.addLayout(self.header)
+
+        self.stage = GlassStage()
+        self.stage.setAccessibleName("素材拖放区")
+        self.stage.setMinimumHeight(215)
+        body.addWidget(self.stage)
+        stage = QHBoxLayout(self.stage)
+        stage.setContentsMargins(28, 20, 24, 20)
+        hero = QVBoxLayout()
+        hero.setSpacing(8)
+        stage.addLayout(hero, 3)
+        stage.addStretch(2)
+        hero.addStretch()
+        self.heading = info_label("heading")
+        hero.addWidget(self.heading)
+        self.message = info_label("message", PathLabel)
+        hero.addWidget(self.message)
+        progress = QHBoxLayout()
+        progress.setSpacing(10)
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(6)
+        self.bar.setAccessibleName("导出进度")
+        progress.addWidget(self.bar, 1)
+        self.timing = QLabel()
+        self.timing.setObjectName("timing")
+        progress.addWidget(self.timing)
+        hero.addLayout(progress)
+        self.bar.hide()
+        self.timing.hide()
+        action = QHBoxLayout()
+        action.setSpacing(8)
+        self.primary = GlassButton("选择视频", "primary")
+        self.primary.setObjectName("primary")
+        self.primary.clicked.connect(self.choose_video)
+        self.stop = GlassButton("取消制作")
+        self.stop.clicked.connect(self.stop_work)
+        self.next_video = GlassButton("再做一个视频")
+        self.next_video.clicked.connect(self.choose_next)
+        for button in (self.primary, self.next_video, self.stop):
+            action.addWidget(button)
+        action.addStretch()
+        hero.addLayout(action)
+        hero.addStretch()
+        self.next_video.hide()
+        self.stop.hide()
+        self.primary.setToolTip("选择视频，立即制作（Ctrl+O）")
+        self.open_shortcut = QShortcut(QKeySequence.Open, self)
+        self.open_shortcut.activated.connect(self.choose_next)
+
+        settings = QFrame()
+        settings.setObjectName("settings")
+        body.addWidget(settings)
+        grid = QGridLayout(settings)
+        grid.setContentsMargins(20, 14, 20, 14)
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(8)
+        grid.setColumnStretch(1, 1)
+        self.detail_title = QLabel()
+        self.detail_title.setObjectName("key")
+        grid.addWidget(self.detail_title, 0, 0, Qt.AlignTop)
+        self.detail = info_label("detail")
+        self.detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        grid.addWidget(self.detail, 0, 1, 1, 2)
+        self.copy_error = GlassButton("复制错误详情")
+        self.copy_error.clicked.connect(lambda: QApplication.clipboard().setText(self.error_text))
+        grid.addWidget(self.copy_error, 1, 1, 1, 2, Qt.AlignLeft)
+        self.copy_error.hide()
+        for i in (2, 4):
+            rule = QFrame()
+            rule.setObjectName("rule")
+            rule.setFixedHeight(1)
+            grid.addWidget(rule, i, 0, 1, 3)
+        for i, caption in ((3, "音轨"), (5, "保存到")):
+            label = QLabel(caption)
+            label.setObjectName("key")
+            grid.addWidget(label, i, 0)
+        self.audio_label = PathLabel()
+        self.save_label = PathLabel()
+        for i, label in ((3, self.audio_label), (5, self.save_label)):
+            label.setTextFormat(Qt.PlainText)
+            label.setObjectName("value")
+            label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            grid.addWidget(label, i, 1)
+        self.add_sound = GlassButton("添加独立音轨…")
+        self.add_sound.clicked.connect(self.choose_sound)
+        grid.addWidget(self.add_sound, 3, 2)
+        self.audio_label.setPath("随素材读取")
+        self.folder = GlassButton("打开所在文件夹")
+        self.folder.setIcon(action_icon("folder"))
+        self.folder.clicked.connect(self.open_folder)
+        self.change_folder = GlassButton("更改保存位置…")
+        self.change_folder.clicked.connect(self.choose_folder)
+        grid.addWidget(self.folder, 5, 2)
+        grid.addWidget(self.change_folder, 5, 2)
+        self.folder.hide()
+        body.addStretch()
+        self.setTabOrder(self.mode, self.primary)
+        self.setTabOrder(self.primary, self.next_video)
+        self.setTabOrder(self.next_video, self.add_sound)
+        self.setTabOrder(self.add_sound, self.change_folder)
         self.setStyleSheet("""
-            QMainWindow,QWidget { background:#f2f3f5; color:#20262d; font-size:17px; }
-            QFrame#panel { background:white; border:1px solid #cfd6d8; border-radius:10px; }
-            QFrame#panel QLabel { background:white; }
-            QLabel#heading { font-size:31px; font-weight:600; }
-            QLabel#detail { color:#43545a; padding:8px 0; }
-            QLabel#path { font-size:15px; color:#546166; }
-            QPushButton { background:#f7f8f8; border:1px solid #c7cecf; border-radius:5px; padding:8px 13px; }
-            QPushButton:hover { background:#e8edec; }
-            QPushButton#primary { color:white; background:#176553; border-color:#176553; }
-            QPushButton#primary:hover { background:#105343; }
-            QProgressBar { border:0; background:#e9edec; } QProgressBar::chunk {background:#237a63;}
+            QScrollArea, QScrollArea > QWidget { background: #111b20; }
+            QLabel { background: transparent; color: #edf4f4; font: 15px "Microsoft YaHei UI"; }
+            QLabel#brand { font-size: 22px; font-weight: 600; }
+            QLabel#heading { font-size: 34px; font-weight: 600; color: #f6fbfa; }
+            QLabel#message { color: #d1e0e0; }
+            QLabel#timing { font: 13px "Consolas"; color: #e1edef; }
+            QFrame#settings { background: rgba(29,43,49,225); border: 1px solid #415158; border-radius: 16px; }
+            QFrame#rule { background: #35464b; }
+            QLabel#key { color: #a7babc; font-size: 14px; }
+            QLabel#value, QLabel#detail { color: #e1ebec; font-size: 14px; }
+            QPushButton { font: 14px "Microsoft YaHei UI"; }
+            QPushButton#primary { font: 600 15px "Microsoft YaHei UI"; }
+            QTabBar { background: #18262b; border-radius: 11px; border: 1px solid #44555a; }
+            QTabBar::tab { background: transparent; color: #b9c9ca; border: 1px solid transparent;
+                border-radius: 8px; margin: 3px; padding: 5px 13px; font: 14px "Microsoft YaHei UI"; }
+            QTabBar::tab:selected { color: #f3f8f7; background: #3b5057; border-color: #62767a; }
+            QTabBar::tab:!selected:hover { color: white; background: #26383f; }
+            QTabBar:focus { border-color: #b1e3e9; }
+            QProgressBar { border: 0; border-radius: 3px; background: #40575d; }
+            QProgressBar::chunk { border-radius: 3px; background: #a8dedc; }
+            QScrollBar:vertical { background: #142025; width: 10px; }
+            QScrollBar::handle:vertical { background: #62777a; border: 2px solid #142025; border-radius: 5px; min-height: 24px; }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
             """)
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "header"):
+            compact = self.width() < 640
+            self.header.setDirection(QBoxLayout.TopToBottom if compact else QBoxLayout.LeftToRight)
+            self.stage.layout().setStretch(1, 0 if compact else 2)
+
+
     def refresh_path(self):
-        self.save_label.setText(f"保存位置　{self.destination}")
+        self.save_label.setPath(self.exported.parent if self.exported else self.destination)
 
     def choose_folder(self):
         path = QFileDialog.getExistingDirectory(self, "选择保存文件夹", str(self.destination))
         if path:
             self.destination = Path(path)
+            if self.remember_folder:
+                self.settings.setValue("export/folder", path)
             self.refresh_path()
 
     def open_folder(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.exported.parent if self.exported else self.destination)))
 
     def choose_video(self):
-        if self.exported and self.primary.text() == "播放成片":
+        if self.worker:
+            return
+        if self.exported:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.exported)))
+            return
+        self.choose_next()
+
+    def choose_next(self):
+        if self.worker:
             return
         files, _ = QFileDialog.getOpenFileNames(self, "选择视频，可同时选择一条音轨", "", "媒体文件 (*.*)")
         if files:
             self.start_files(files)
 
     def choose_sound(self):
-        if self.exported:
-            self.reset_idle()
-            self.choose_video()
-            return
         if self.soundtrack:
             self.reset_idle()
             return
@@ -327,8 +472,8 @@ class SubmissionWindow(QMainWindow):
     def reset_idle(self):
         self.exported = None
         self.soundtrack = ""
-        self.primary.setText("选择视频并生成")
         self.add_sound.setText("添加独立音轨…")
+        self.audio_label.setPath("随素材读取")
         self.folder.hide()
         self.refresh_mode()
 
@@ -336,44 +481,83 @@ class SubmissionWindow(QMainWindow):
         if self.exported:
             self.exported = None
             self.soundtrack = ""
-            self.primary.setText("选择视频并生成")
             self.add_sound.setText("添加独立音轨…")
-            self.folder.hide()
+            self.audio_label.setPath("随素材读取")
+        self.primary.setText("选择视频")
+        self.primary.setIcon(action_icon("import", dark=True))
+        self.primary.setToolTip("选择视频，立即制作（Ctrl+O）")
+        self.next_video.hide()
+        self.folder.hide()
+        self.copy_error.hide()
+        self.error_text = ""
+        self.add_sound.show()
+        self.change_folder.show()
+        self.stage.setPhase("idle")
+        self.detail_title.setText("制作方式")
         master = self.mode.currentData()
-        self.heading.setText("制作 8K120 双杜比母版" if master else "制作 8K 杜比视界视频")
-        self.detail.setText("在本机制作，需要已有 JOC 音轨或已配置的 Atmos 编码器。" if master else idle_location())
+        self.heading.setText("拖入视频")
+        self.detail.setText("本机导出 8K120 母版。需要已有 Atmos（JOC）音轨，或配置可用的 Atmos 编码器。" if master else
+                            "按片源选择投稿帧率和音轨。" + idle_location())
         if not self.soundtrack:
-            self.message.setText("拖入视频或 B站离线 ZIP，即可制作母版 MP4。" if master else
-                                 "拖入视频或 B站离线 ZIP，即可生成投稿 MP4。")
+            self.message.setText("选取或拖入后立即制作。也支持 B站离线 ZIP。")
+
+    @staticmethod
+    def local_drop(event):
+        urls = event.mimeData().urls()
+        return bool(urls) and all(u.isLocalFile() for u in urls)
 
     def dragEnterEvent(self, event):
-        if not self.worker and event.mimeData().hasUrls() and all(u.isLocalFile() for u in event.mimeData().urls()):
+        if not self.worker and self.local_drop(event):
+            if self.drag_heading is None:
+                self.drag_heading = self.heading.text()
+                self.heading.setText("松开以载入素材")
+            self.stage.setDragActive(True)
             event.acceptProposedAction()
 
+    def clear_drag(self):
+        self.stage.setDragActive(False)
+        if self.drag_heading is not None:
+            self.heading.setText(self.drag_heading)
+            self.drag_heading = None
+
+    def dragLeaveEvent(self, event):
+        self.clear_drag()
+        event.accept()
+
     def dropEvent(self, event):
-        if not self.worker and event.mimeData().hasUrls():
+        self.clear_drag()
+        if not self.worker and self.local_drop(event):
             self.start_files([u.toLocalFile() for u in event.mimeData().urls()])
             event.acceptProposedAction()
 
     def show_elapsed(self):
         if self.worker:
             seconds = int(time.monotonic() - self.started_at)
-            self.save_label.setText(f"已用时 {seconds // 60:02d}:{seconds % 60:02d}　·　保存到 {self.destination}")
+            percent = f"{self.bar.value()}%   ·   " if self.bar.maximum() else ""
+            self.timing.setText(f"{percent}{seconds // 60:02d}:{seconds % 60:02d}")
 
     def start_files(self, paths):
-        if self.worker:
+        if self.worker or not paths:
             return
         if self.exported:
             self.reset_idle()
         master = self.mode.currentData()
-        self.heading.setText("正在制作 8K120 双杜比母版" if master else "正在制作投稿文件")
-        self.message.setText("读取素材…")
-        self.detail.setText("可以继续使用电脑，完成后在这里打开成片。")
+        self.stage.setPhase("running")
+        self.next_video.hide()
+        self.copy_error.hide()
+        self.detail_title.setText("制作方案")
+        self.heading.setText("正在制作母版" if master else "正在制作投稿文件")
+        self.message.setText(f"读取素材 · {Path(paths[0]).name}")
+        self.detail.setText("正在检查素材的画面和音轨。")
         self.bar.setRange(0, 0)
+        self.bar.reset()
         self.bar.show()
+        self.timing.setText("00:00")
+        self.timing.show()
         self.started_at = time.monotonic()
-        for w in (self.primary, self.add_sound, self.folder, self.change_folder, self.mode):
+        for w in (self.primary, self.add_sound, self.folder, self.change_folder):
             w.hide()
+        self.mode.setEnabled(False)
         self.stop.setEnabled(True)
         self.stop.show()
         job = ExportThread(paths, self.soundtrack, self.destination, self, master=master)
@@ -391,25 +575,33 @@ class SubmissionWindow(QMainWindow):
     def set_progress(self, value):
         if value > 0:
             self.bar.setRange(0, 100)
-            self.bar.setValue(max(self.bar.value(), value))
+            self.bar.setValue(min(100, max(self.bar.value(), value)))
+            self.show_elapsed()
 
     def waiting_video(self, path):
         self.reset_idle()
         self.soundtrack = path
+        self.audio_label.setPath(Path(path).name)
+        self.audio_label.setToolTip(str(path))
         self.add_sound.setText("移除独立音轨")
         self.message.setText(f"已选音轨《{Path(path).name}》，请拖入视频。")
 
     def done(self, path, report):
         self.exported = Path(path)
+        self.stage.setPhase("success")
+        self.detail_title.setText("成片规格")
         master = self.mode.currentData()
         self.heading.setText("母版已保存" if master else "投稿文件已保存")
-        self.message.setText(self.exported.name)
+        self.message.setPath(self.exported.name)
         detail = result_lines(report, master)
         if not master:
-            detail += "\n\n投稿时按成片音轨勾选相应音质选项；标识以 B站转码后的播放器为准。"
+            detail += "\n投稿时请按成片音轨选择音质选项，最终标识以 B站转码结果为准。"
         self.detail.setText(detail)
         self.primary.setText("播放成片")
-        self.add_sound.setText("再做一个视频")
+        self.primary.setIcon(action_icon("play", dark=True))
+        self.primary.setToolTip("用默认播放器打开成片")
+        self.next_video.show()
+        self.add_sound.hide()
         self.folder.show()
 
     def error(self, message):
@@ -418,16 +610,24 @@ class SubmissionWindow(QMainWindow):
             self.detail.setText(f"已保留音轨《{Path(self.soundtrack).name}》，可重新选择视频。")
         else:
             self.reset_idle()
-        self.heading.setText("本次制作已停止")
-        self.message.setText(message if len(message) <= 380 else "这个文件处理失败。请确认输入文件可正常播放，并检查保存位置的可用空间。")
+        cancelled = self.worker is not None and self.worker.cancel_event.is_set()
+        self.stage.setPhase("idle" if cancelled else "error")
+        self.heading.setText("制作已取消" if cancelled else "制作遇到问题")
+        self.message.setText(message if len(message) <= 160 else "处理失败。可复制完整错误详情以排查原因。")
+        if not cancelled:
+            self.error_text = message
+            self.copy_error.show()
 
     def thread_done(self):
         job, self.worker = self.worker, None
         self.clock.stop()
         self.bar.hide()
+        self.timing.hide()
         self.stop.hide()
-        for w in (self.primary, self.add_sound, self.change_folder, self.mode):
-            w.show()
+        self.primary.show()
+        self.mode.setEnabled(True)
+        self.add_sound.setVisible(self.exported is None)
+        self.change_folder.setVisible(self.exported is None)
         self.refresh_path()
         if job:
             job.deleteLater()

@@ -88,6 +88,16 @@ def exercise(case, directory):
         assert w.isVisible() and w.isMaximized() and not w.isFullScreen()
         assert not w.windowFlags() & Qt.FramelessWindowHint and not w.grab().isNull()
         if case == "picker":
+            w.mode.setFocus()
+            QTest.keyClick(w.mode, Qt.Key_Right)
+            assert w.mode.currentData() is True and "Atmos" in w.detail.text()
+            QTest.keyClick(w.mode, Qt.Key_Left)
+            assert w.mode.currentData() is False
+            mixed = QMimeData()
+            mixed.setUrls([QUrl.fromLocalFile(str(source)), QUrl("https://example.invalid/video.mp4")])
+            release = QDropEvent(QPointF(20, 20), Qt.CopyAction, mixed, Qt.LeftButton, Qt.NoModifier)
+            w.dropEvent(release)
+            assert not release.isAccepted() and w.worker is None
             with patch.object(ui.QFileDialog, "getOpenFileNames", return_value=([str(source)], "")):
                 QTest.mouseClick(w.primary, Qt.LeftButton)
         elif case == "drop_pair":
@@ -118,11 +128,14 @@ def exercise(case, directory):
         assert w.stop.isVisible() and not w.primary.isVisible() and not w.change_folder.isVisible()
         assert not drop(w, [source]) and len(calls) == 1, "busy window started a duplicate export"
         if case == "cancel_retry":
+            w.set_progress(89)
             QTest.mouseClick(w.stop, Qt.LeftButton)
             wait_for(lambda: w.worker is None)
             assert w.exported is None and not list(output.glob("*.mp4"))
             assert w.primary.isVisible() and not w.bar.isVisible()
             assert drop(w, [source])
+            w.set_progress(5)
+            assert w.bar.value() == 5
         gate.set()
         wait_for(lambda: w.worker is None and w.exported is not None)
         assert w.exported.parent == output and w.exported.exists()
@@ -130,6 +143,21 @@ def exercise(case, directory):
         assert "60 fps" in w.detail.text() and "8.4" in w.detail.text()
         if case == "picker":
             assert "无音轨" in w.detail.text()
+            saved, detail = w.exported, w.detail.text()
+            with patch.object(ui.QFileDialog, "getOpenFileNames", return_value=([], "")) as picker:
+                QTest.keyClick(w, Qt.Key_O, Qt.ControlModifier)
+                picker.assert_called_once()
+            assert w.exported == saved and w.detail.text() == detail
+            assert w.primary.text() == "播放成片" and w.folder.isVisible()
+            w.showNormal()
+            w.resize(520, 450)
+            long_name = "a" * 180 + ".mp4"
+            w.done(str(output / long_name), {})
+            QApplication.processEvents()
+            viewport = w.centralWidget()
+            assert viewport.widget().width() == viewport.viewport().width()
+            assert w.message.toolTip() == long_name and w.message.text().endswith(".mp4")
+            assert "…" in w.message.text()
         elif case == "audio_first":
             assert "从 Atmos 混制" in w.detail.text() and "已校验 Atmos" in w.detail.text()
         elif case == "drop_pair":
@@ -185,6 +213,31 @@ class ConsumerInteractionTests(unittest.TestCase):
                                            env=dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONUTF8="1"),
                                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40)
                 self.assertEqual(completed.returncode, 0, completed.stderr[-3000:])
+
+    def test_remember_explicit_folder_and_respect_launch_override(self):
+        from PyQt5.QtCore import QSettings
+        from PyQt5.QtWidgets import QApplication
+        import consumer_app as ui
+
+        with patch.dict(os.environ, QT_QPA_PLATFORM="offscreen"):
+            app = QApplication.instance() or QApplication([])
+        settings = QSettings(str(self.folder / "prefs.ini"), QSettings.IniFormat)
+        saved = self.folder / "saved"
+        saved.mkdir()
+        with patch.object(ui, "QSettings", return_value=settings):
+            first = ui.SubmissionWindow()
+            with patch.object(ui.QFileDialog, "getExistingDirectory", return_value=str(saved)):
+                first.choose_folder()
+            second = ui.SubmissionWindow()
+            self.assertEqual(second.destination, saved)
+            override = ui.SubmissionWindow(self.folder)
+            self.assertEqual(override.destination, self.folder)
+            with patch.object(ui.QFileDialog, "getExistingDirectory", return_value=str(self.folder)):
+                override.choose_folder()
+            self.assertEqual(settings.value("export/folder"), str(saved))
+            for window in (first, second, override):
+                window.close()
+            app.processEvents()
 
 
 if __name__ == "__main__" and len(sys.argv) == 3:

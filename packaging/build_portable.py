@@ -39,7 +39,7 @@ APP_FILES = (
     "bili_archive.py", "remote_delivery.py", "remote_worker/__init__.py", "remote_worker/worker.py",
     "remote_worker/client.py", "remote_worker/README.md", "anime_render.py", "anime_finish.py", "assets/anime-profile/NOTICE.txt",
     "assets/anime-profile/Anime4K_Upscale_CNN_x2_M.glsl", "assets/anime-profile/Anime4K_Upscale_CNN_x2_S.glsl",
-    "consumer_app.py", "consumer_audio.py", "consumer_picture.py", "pipeline.py", "quality.py", "app_identity.py", "cli.py", "dolby_analysis.py",
+    "consumer_app.py", "glass_ui.py", "consumer_audio.py", "consumer_picture.py", "pipeline.py", "quality.py", "app_identity.py", "cli.py", "dolby_analysis.py",
     "hdr_remaster.py", "hires_audio.py", "atmos_cloud.py", "atmos_encoding.py", "flashsr_official.py",
     "ai_audio.py", "install_audio_model.py", "music_sr.py", "music_sr_backend.py", "dolby_opencl.py",
     "video_sr.py", "assets/app.svg", "LICENSE", "README.md", "DOLBY_ANALYSIS_NOTICE.md", "NOVASR_NOTICE.txt", "FLASHSR_NOTICE.txt", "REAL_ESRGAN_NOTICE.txt",
