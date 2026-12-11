@@ -42,7 +42,10 @@ APP_FILES = (
     "consumer_app.py", "glass_ui.py", "consumer_audio.py", "consumer_picture.py", "pipeline.py", "quality.py", "app_identity.py", "cli.py", "dolby_analysis.py",
     "hdr_remaster.py", "hires_audio.py", "atmos_cloud.py", "atmos_encoding.py", "flashsr_official.py",
     "ai_audio.py", "install_audio_model.py", "music_sr.py", "music_sr_backend.py", "dolby_opencl.py",
-    "video_sr.py", "assets/app.svg", "LICENSE", "README.md", "DOLBY_ANALYSIS_NOTICE.md", "NOVASR_NOTICE.txt", "FLASHSR_NOTICE.txt", "REAL_ESRGAN_NOTICE.txt",
+    "video_sr.py", "assets/app.svg", "assets/studio-frame.jpg", "docs/desktop/workstation.gif",
+    "docs/comparison/README.md", "docs/comparison/NOTICE.md", "docs/comparison/big-buck-bunny.gif",
+    "docs/comparison/bird-detail.png", "examples/animation_comparison.py",
+    "LICENSE", "README.md", "DOLBY_ANALYSIS_NOTICE.md", "NOVASR_NOTICE.txt", "FLASHSR_NOTICE.txt", "REAL_ESRGAN_NOTICE.txt",
     "main.py", "ATMOS_SETUP.md", "README.en.md", "assets/master120-result.png", "assets/preview-24fps.mp4",
     "requirements.txt", "run.bat", "setup.bat", "setup.ps1",
 )

@@ -9,13 +9,13 @@ import threading
 import time
 from pathlib import Path
 
-from PyQt5.QtCore import Qt, QSettings, QStandardPaths, QThread, QTimer, QUrl, pyqtSignal
-from PyQt5.QtGui import QDesktopServices, QFont, QKeySequence
-from PyQt5.QtWidgets import (QApplication, QBoxLayout, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
+from PyQt5.QtCore import Qt, QProcess, QSettings, QStandardPaths, QThread, QTimer, QUrl, pyqtSignal
+from PyQt5.QtGui import QDesktopServices, QFont, QImage, QKeySequence
+from PyQt5.QtWidgets import (QApplication, QBoxLayout, QFileDialog, QFrame, QHBoxLayout,
                              QLabel, QMainWindow, QProgressBar, QScrollArea, QShortcut, QSizePolicy,
-                             QTabBar, QVBoxLayout, QWidget)
+                             QVBoxLayout, QWidget)
 
-from glass_ui import GlassButton, GlassStage, StudioSurface, action_icon
+from glass_ui import GlassButton, GlassStage, OpticalTabs, action_icon
 from app_identity import configure_application
 from bili_archive import prepared_inputs
 from consumer_picture import make_job
@@ -77,6 +77,7 @@ class ExportThread(QThread):
     stage_text = pyqtSignal(str)
     plan_text = pyqtSignal(str)
     progress_value = pyqtSignal(int)
+    input_selected = pyqtSignal(str)
     audio_selected = pyqtSignal(str)
     completed = pyqtSignal(str, object)
     failed = pyqtSignal(str)
@@ -105,6 +106,7 @@ class ExportThread(QThread):
             if not video:
                 self.audio_selected.emit(audio)
                 return
+            self.input_selected.emit(video)
             output = next_output(self.destination, video, self.master)
             profile = None if self.master else active_profile()
             if profile:
@@ -194,7 +196,7 @@ def result_lines(report, master=False):
     return "\n".join(lines)
 
 
-class ModeTabs(QTabBar):
+class ModeTabs(OpticalTabs):
     def currentData(self):
         return self.tabData(self.currentIndex())
 
@@ -239,7 +241,7 @@ class SubmissionWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("8K 杜比工作站")
         self.setAcceptDrops(True)
-        self.resize(1000, 680)
+        self.resize(1120, 660)
         self.settings = QSettings("DolbyWorkstationCommunity", "Dolby Workstation")
         self.remember_folder = destination is None
         remembered = self.settings.value("export/folder", "", type=str) if self.remember_folder else ""
@@ -253,6 +255,7 @@ class SubmissionWindow(QMainWindow):
         self.started_at = 0
         self.error_text = ""
         self.drag_heading = None
+        self.preview_process = None
         self.setup_ui()
         self.refresh_path()
         self.refresh_mode()
@@ -267,67 +270,85 @@ class SubmissionWindow(QMainWindow):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.NoFrame)
         self.setCentralWidget(scroll)
-        outer = StudioSurface()
-        scroll.setWidget(outer)
-        page = QHBoxLayout(outer)
-        page.setContentsMargins(18, 22, 18, 22)
+        canvas = QWidget()
+        canvas.setObjectName("canvas")
+        scroll.setWidget(canvas)
+        page = QHBoxLayout(canvas)
+        page.setContentsMargins(24, 22, 24, 18)
         panel = QWidget()
-        panel.setMaximumWidth(940)
+        panel.setMaximumWidth(1420)
         page.addStretch()
         page.addWidget(panel, 100)
         page.addStretch()
         body = QVBoxLayout(panel)
         body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(14)
-        body.addStretch()
-
-        self.header = QBoxLayout(QBoxLayout.LeftToRight)
-        self.header.setSpacing(10)
+        body.setSpacing(15)
+        title = QHBoxLayout()
+        logo = QLabel()
+        logo.setPixmap(action_icon("mark", dark=True).pixmap(33, 33))
+        title.addWidget(logo)
+        title.addSpacing(2)
         brand = QLabel("8K 杜比工作站")
         brand.setObjectName("brand")
-        self.header.addWidget(brand, 1)
-        self.mode = ModeTabs()
-        self.mode.setAccessibleName("制作目标")
-        self.mode.setExpanding(False)
-        self.mode.setDrawBase(False)
-        self.mode.setFocusPolicy(Qt.StrongFocus)
-        for title, master in (("B站投稿", False), ("8K120 双杜比母版", True)):
-            self.mode.setTabData(self.mode.addTab(title), master)
-        self.mode.setTabToolTip(0, "按片源选择投稿帧率与音轨")
-        self.mode.setTabToolTip(1, "在本机制作 8K120 母版，并校验 Atmos 音轨")
-        self.header.addWidget(self.mode, 0, Qt.AlignLeft)
-        body.addLayout(self.header)
-
+        title.addWidget(brand)
+        title.addStretch()
+        body.addLayout(title)
+        self.rule(body)
+        self.workspace = QBoxLayout(QBoxLayout.LeftToRight)
+        self.workspace.setSpacing(24)
+        body.addLayout(self.workspace)
+        monitor = QWidget()
+        monitor.setMinimumWidth(0)
+        screen = QVBoxLayout(monitor)
+        screen.setContentsMargins(0, 0, 0, 0)
+        screen.setSpacing(10)
+        caption = QHBoxLayout()
+        caption.addWidget(self.caption("素材监视器", "section"))
+        caption.addWidget(self.caption("按住放大", "key"))
+        self.frame_caption = PathLabel()
+        self.frame_caption.setObjectName("frameCaption")
+        self.frame_caption.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.frame_caption.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.frame_caption.setPath("示例画面 · Big Buck Bunny")
+        caption.addWidget(self.frame_caption, 1)
+        screen.addLayout(caption)
         self.stage = GlassStage()
         self.stage.setAccessibleName("素材拖放区")
-        self.stage.setMinimumHeight(215)
-        body.addWidget(self.stage)
-        stage = QHBoxLayout(self.stage)
-        stage.setContentsMargins(28, 20, 24, 20)
-        hero = QVBoxLayout()
-        hero.setSpacing(8)
-        stage.addLayout(hero, 3)
-        stage.addStretch(2)
-        hero.addStretch()
+        screen.addWidget(self.stage)
+        screen.addStretch()
+        self.workspace.addWidget(monitor, 7)
+
+        self.dock_row = QBoxLayout(QBoxLayout.LeftToRight, self.stage.dock)
+        self.dock_row.setContentsMargins(20, 13, 16, 13)
+        self.dock_row.setSpacing(12)
+        dock_text = QWidget()
+        dock_text.setMinimumWidth(1)
+        dock_text.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        copy = QVBoxLayout(dock_text)
+        copy.setContentsMargins(0, 0, 0, 0)
+        copy.setSpacing(2)
         self.heading = info_label("heading")
-        hero.addWidget(self.heading)
+        copy.addWidget(self.heading)
         self.message = info_label("message", PathLabel)
-        hero.addWidget(self.message)
+        copy.addWidget(self.message)
         progress = QHBoxLayout()
-        progress.setSpacing(10)
+        progress.setSpacing(8)
         self.bar = QProgressBar()
+        self.bar.setFixedHeight(5)
         self.bar.setTextVisible(False)
-        self.bar.setFixedHeight(6)
         self.bar.setAccessibleName("导出进度")
         progress.addWidget(self.bar, 1)
-        self.timing = QLabel()
-        self.timing.setObjectName("timing")
+        self.timing = self.caption("", "timing")
         progress.addWidget(self.timing)
-        hero.addLayout(progress)
+        copy.addLayout(progress)
+        self.dock_row.addWidget(dock_text, 1)
         self.bar.hide()
         self.timing.hide()
-        action = QHBoxLayout()
-        action.setSpacing(8)
+        self.action_strip = QWidget()
+        self.action_strip.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        self.actions = QHBoxLayout(self.action_strip)
+        self.actions.setContentsMargins(0, 0, 0, 0)
+        self.actions.setSpacing(4)
         self.primary = GlassButton("选择视频", "primary")
         self.primary.setObjectName("primary")
         self.primary.clicked.connect(self.choose_video)
@@ -335,101 +356,171 @@ class SubmissionWindow(QMainWindow):
         self.stop.clicked.connect(self.stop_work)
         self.next_video = GlassButton("再做一个视频")
         self.next_video.clicked.connect(self.choose_next)
-        for button in (self.primary, self.next_video, self.stop):
-            action.addWidget(button)
-        action.addStretch()
-        hero.addLayout(action)
-        hero.addStretch()
+        for btn in (self.primary, self.next_video, self.stop):
+            btn.pressed.connect(lambda: self.stage.press.go(1))
+            btn.released.connect(lambda: self.stage.press.go(0))
+            self.actions.addWidget(btn)
+        self.dock_row.addWidget(self.action_strip, 0, Qt.AlignLeft | Qt.AlignVCenter)
         self.next_video.hide()
         self.stop.hide()
-        self.primary.setToolTip("选择视频，立即制作（Ctrl+O）")
         self.open_shortcut = QShortcut(QKeySequence.Open, self)
         self.open_shortcut.activated.connect(self.choose_next)
 
-        settings = QFrame()
-        settings.setObjectName("settings")
-        body.addWidget(settings)
-        grid = QGridLayout(settings)
-        grid.setContentsMargins(20, 14, 20, 14)
-        grid.setHorizontalSpacing(16)
-        grid.setVerticalSpacing(8)
-        grid.setColumnStretch(1, 1)
-        self.detail_title = QLabel()
-        self.detail_title.setObjectName("key")
-        grid.addWidget(self.detail_title, 0, 0, Qt.AlignTop)
+        self.inspector = QWidget()
+        controls = QVBoxLayout(self.inspector)
+        controls.setContentsMargins(0, 0, 0, 0)
+        controls.setSpacing(8)
+        controls.addWidget(self.caption("导出设置", "section"))
+        controls.addSpacing(3)
+        self.mode = ModeTabs()
+        self.mode.setAccessibleName("制作目标")
+        self.mode.setFocusPolicy(Qt.StrongFocus)
+        for title, master in (("B站投稿", False), ("8K120 双杜比母版", True)):
+            self.mode.setTabData(self.mode.addTab(title), master)
+        self.mode.setTabToolTip(0, "按片源选择投稿帧率与音轨")
+        self.mode.setTabToolTip(1, "本机导出 8K120 并校验 Atmos 音轨")
+        controls.addWidget(self.mode)
+        self.detail_title = self.caption("制作方式", "key")
+        controls.addWidget(self.detail_title)
         self.detail = info_label("detail")
         self.detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        grid.addWidget(self.detail, 0, 1, 1, 2)
+        controls.addWidget(self.detail)
         self.copy_error = GlassButton("复制错误详情")
         self.copy_error.clicked.connect(lambda: QApplication.clipboard().setText(self.error_text))
-        grid.addWidget(self.copy_error, 1, 1, 1, 2, Qt.AlignLeft)
+        controls.addWidget(self.copy_error, 0, Qt.AlignLeft)
         self.copy_error.hide()
-        for i in (2, 4):
-            rule = QFrame()
-            rule.setObjectName("rule")
-            rule.setFixedHeight(1)
-            grid.addWidget(rule, i, 0, 1, 3)
-        for i, caption in ((3, "音轨"), (5, "保存到")):
-            label = QLabel(caption)
-            label.setObjectName("key")
-            grid.addWidget(label, i, 0)
-        self.audio_label = PathLabel()
-        self.save_label = PathLabel()
-        for i, label in ((3, self.audio_label), (5, self.save_label)):
-            label.setTextFormat(Qt.PlainText)
-            label.setObjectName("value")
-            label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-            grid.addWidget(label, i, 1)
+        self.rule(controls)
+        audio = QHBoxLayout()
+        audio.addWidget(self.caption("音轨", "key"))
+        audio.addStretch()
         self.add_sound = GlassButton("添加独立音轨…")
         self.add_sound.clicked.connect(self.choose_sound)
-        grid.addWidget(self.add_sound, 3, 2)
+        audio.addWidget(self.add_sound)
+        controls.addLayout(audio)
+        self.audio_label = PathLabel()
+        self.save_label = PathLabel()
+        for label in (self.audio_label, self.save_label):
+            label.setObjectName("value")
+            label.setTextFormat(Qt.PlainText)
+            label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.audio_label.setPath("随素材读取")
+        controls.addWidget(self.audio_label)
+        self.rule(controls)
+        directory = QHBoxLayout()
+        directory.addWidget(self.caption("保存位置", "key"))
+        directory.addStretch()
         self.folder = GlassButton("打开所在文件夹")
-        self.folder.setIcon(action_icon("folder"))
+        self.folder.setIcon(action_icon("folder", dark=True))
         self.folder.clicked.connect(self.open_folder)
         self.change_folder = GlassButton("更改保存位置…")
         self.change_folder.clicked.connect(self.choose_folder)
-        grid.addWidget(self.folder, 5, 2)
-        grid.addWidget(self.change_folder, 5, 2)
+        directory.addWidget(self.folder)
+        directory.addWidget(self.change_folder)
+        controls.addLayout(directory)
+        controls.addWidget(self.save_label)
         self.folder.hide()
+        controls.addStretch()
+        self.workspace.addWidget(self.inspector, 3)
         body.addStretch()
         self.setTabOrder(self.mode, self.primary)
         self.setTabOrder(self.primary, self.next_video)
         self.setTabOrder(self.next_video, self.add_sound)
         self.setTabOrder(self.add_sound, self.change_folder)
         self.setStyleSheet("""
-            QScrollArea, QScrollArea > QWidget { background: #111b20; }
-            QLabel { background: transparent; color: #edf4f4; font: 15px "Microsoft YaHei UI"; }
-            QLabel#brand { font-size: 22px; font-weight: 600; }
-            QLabel#heading { font-size: 34px; font-weight: 600; color: #f6fbfa; }
-            QLabel#message { color: #d1e0e0; }
-            QLabel#timing { font: 13px "Consolas"; color: #e1edef; }
-            QFrame#settings { background: rgba(29,43,49,225); border: 1px solid #415158; border-radius: 16px; }
-            QFrame#rule { background: #35464b; }
-            QLabel#key { color: #a7babc; font-size: 14px; }
-            QLabel#value, QLabel#detail { color: #e1ebec; font-size: 14px; }
-            QPushButton { font: 14px "Microsoft YaHei UI"; }
-            QPushButton#primary { font: 600 15px "Microsoft YaHei UI"; }
-            QTabBar { background: #18262b; border-radius: 11px; border: 1px solid #44555a; }
-            QTabBar::tab { background: transparent; color: #b9c9ca; border: 1px solid transparent;
-                border-radius: 8px; margin: 3px; padding: 5px 13px; font: 14px "Microsoft YaHei UI"; }
-            QTabBar::tab:selected { color: #f3f8f7; background: #3b5057; border-color: #62767a; }
-            QTabBar::tab:!selected:hover { color: white; background: #26383f; }
-            QTabBar:focus { border-color: #b1e3e9; }
-            QProgressBar { border: 0; border-radius: 3px; background: #40575d; }
-            QProgressBar::chunk { border-radius: 3px; background: #a8dedc; }
-            QScrollBar:vertical { background: #142025; width: 10px; }
-            QScrollBar::handle:vertical { background: #62777a; border: 2px solid #142025; border-radius: 5px; min-height: 24px; }
+            QScrollArea, QWidget#canvas { background: #f4f3ed; }
+            QLabel { background: transparent; color: #242822; font: 14px "Microsoft YaHei UI"; }
+            QLabel#brand { font-size: 24px; font-weight: 600; }
+            QLabel#section { font-size: 17px; font-weight: 600; }
+            QLabel#frameCaption, QLabel#key { font-size: 12px; color: #50584e; }
+            QLabel#heading { font-size: 21px; font-weight: 600; color: #152019; }
+            QLabel#message { font-size: 13px; color: #243127; }
+            QLabel#timing { font: 13px "Consolas"; color: #243127; }
+            QLabel#value, QLabel#detail { font-size: 14px; color: #252c24; }
+            QFrame#rule { background: #d4d5ca; }
+            QPushButton, QTabBar { font: 13px "Microsoft YaHei UI"; }
+            QPushButton#primary { font-weight: 600; }
+            QProgressBar { border: 0; border-radius: 2px; background: rgba(30,50,40,55); }
+            QProgressBar::chunk { border-radius: 2px; background: #305c41; }
+            QScrollBar:vertical { background: #f4f3ed; width: 9px; }
+            QScrollBar::handle:vertical { background: #acb2a6; border: 2px solid #f4f3ed; border-radius: 4px; min-height: 20px; }
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
             QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
             """)
+        self.reflow()
+
+    @staticmethod
+    def caption(text, name):
+        label = QLabel(text)
+        label.setObjectName(name)
+        return label
+
+    @staticmethod
+    def rule(layout):
+        rule = QFrame()
+        rule.setObjectName("rule")
+        rule.setFixedHeight(1)
+        layout.addWidget(rule)
+
+    def reflow(self):
+        width = min(self.width() - 50, 1420)
+        compact = width < 760
+        self.workspace.setDirection(QBoxLayout.TopToBottom if compact else QBoxLayout.LeftToRight)
+        self.workspace.setStretch(0, 0 if compact else 7)
+        self.workspace.setStretch(1, 0 if compact else 3)
+        expected = width if compact else width * .67
+        self.dock_row.setDirection(QBoxLayout.TopToBottom if expected < 470 else QBoxLayout.LeftToRight)
+        self.stage.setFixedHeight(max(250, round(expected * .64)))
+        self.stage.place_dock()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if hasattr(self, "header"):
-            compact = self.width() < 640
-            self.header.setDirection(QBoxLayout.TopToBottom if compact else QBoxLayout.LeftToRight)
-            self.stage.layout().setStretch(1, 0 if compact else 2)
+        if hasattr(self, "inspector"):
+            self.reflow()
+
+    def load_preview(self, path):
+        """Read one small frame asynchronously, independently of the export process."""
+        self.clear_preview()
+        try:
+            exe = find_tool("ffmpeg")
+        except (OSError, RuntimeError):
+            return
+        if not isinstance(exe, (str, Path)):
+            return
+        process = QProcess(self)
+        self.preview_process = process
+        timeout = QTimer(process)
+        timeout.setSingleShot(True)
+        timeout.timeout.connect(process.kill)
+        timeout.start(6000)
+
+        def finish(*_):
+            if self.preview_process is not process:
+                return
+            self.preview_process = None
+            timeout.stop()
+            image = QImage.fromData(bytes(process.readAllStandardOutput()), "PNG")
+            if not image.isNull():
+                self.stage.setFrame(image)
+                self.frame_caption.setPath(Path(path).name)
+
+        process.finished.connect(finish)
+        process.finished.connect(process.deleteLater)
+        def failed(error):
+            if error == QProcess.FailedToStart:
+                finish()
+                process.deleteLater()
+        process.errorOccurred.connect(failed)
+        process.start(str(exe), ["-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(path),
+                                 "-map", "0:v:0", "-frames:v", "1", "-vf",
+                                 "scale=960:640:force_original_aspect_ratio=decrease", "-threads", "1",
+                                 "-c:v", "png", "-f", "image2pipe", "pipe:1"])
+
+    def clear_preview(self):
+        if self.preview_process is not None:
+            process, self.preview_process = self.preview_process, None
+            process.kill()
+        self.stage.setFrame()
+        self.frame_caption.setPath("示例画面 · Big Buck Bunny")
 
 
     def refresh_path(self):
@@ -484,7 +575,7 @@ class SubmissionWindow(QMainWindow):
             self.add_sound.setText("添加独立音轨…")
             self.audio_label.setPath("随素材读取")
         self.primary.setText("选择视频")
-        self.primary.setIcon(action_icon("import", dark=True))
+        self.primary.setIcon(action_icon("import"))
         self.primary.setToolTip("选择视频，立即制作（Ctrl+O）")
         self.next_video.hide()
         self.folder.hide()
@@ -495,6 +586,8 @@ class SubmissionWindow(QMainWindow):
         self.stage.setPhase("idle")
         self.detail_title.setText("制作方式")
         master = self.mode.currentData()
+        self.stage.setMaster(master)
+        self.clear_preview()
         self.heading.setText("拖入视频")
         self.detail.setText("本机导出 8K120 母版。需要已有 Atmos（JOC）音轨，或配置可用的 Atmos 编码器。" if master else
                             "按片源选择投稿帧率和音轨。" + idle_location())
@@ -546,6 +639,7 @@ class SubmissionWindow(QMainWindow):
         self.next_video.hide()
         self.copy_error.hide()
         self.detail_title.setText("制作方案")
+        self.clear_preview()
         self.heading.setText("正在制作母版" if master else "正在制作投稿文件")
         self.message.setText(f"读取素材 · {Path(paths[0]).name}")
         self.detail.setText("正在检查素材的画面和音轨。")
@@ -562,6 +656,7 @@ class SubmissionWindow(QMainWindow):
         self.stop.show()
         job = ExportThread(paths, self.soundtrack, self.destination, self, master=master)
         self.worker = job
+        job.input_selected.connect(self.load_preview)
         job.stage_text.connect(self.message.setText)
         job.plan_text.connect(self.detail.setText)
         job.progress_value.connect(self.set_progress)
@@ -598,7 +693,7 @@ class SubmissionWindow(QMainWindow):
             detail += "\n投稿时请按成片音轨选择音质选项，最终标识以 B站转码结果为准。"
         self.detail.setText(detail)
         self.primary.setText("播放成片")
-        self.primary.setIcon(action_icon("play", dark=True))
+        self.primary.setIcon(action_icon("play"))
         self.primary.setToolTip("用默认播放器打开成片")
         self.next_video.show()
         self.add_sound.hide()
@@ -650,6 +745,7 @@ class SubmissionWindow(QMainWindow):
                 self.stop_work()
             event.ignore()
         else:
+            self.clear_preview()
             event.accept()
 
 

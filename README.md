@@ -1,17 +1,33 @@
 # 8K Dolby Workstation
 
-[English quick start](README.en.md)
+把视频超分、插帧并导出为 8K MP4。成片旁的质量报告记录实测帧率、切镜、杜比视界和音轨。
 
-把已有视频做成 8K MP4，并用同目录的 `.quality.json` 核对实际帧率、超分方法、杜比视界元数据和音轨。Windows 桌面支持拖放，命令行支持批处理。
+**[下载 Windows x64 便携版](https://github.com/a13718434469/8K-Dolby-Workstation/releases/latest/download/8K-Dolby-Workstation-Windows-x64.zip)** · [SHA-256](https://github.com/a13718434469/8K-Dolby-Workstation/releases/latest/download/8K-Dolby-Workstation-Windows-x64.zip.sha256) · [v3.3.0 发布说明](https://github.com/a13718434469/8K-Dolby-Workstation/releases/tag/v3.3.0) · [English](README.en.md)
 
-![8K120 母版成片报告，显示超分倍率、帧率和通过校验的 JOC 音轨](assets/master120-result.png)
+完整解压 ZIP，双击 **B站投稿助手.exe**。先选「B站投稿」或「8K120 双杜比母版」，再把素材拖入窗口。便携版自带 Python、FFmpeg、dovi_tool 和 Real-ESRGAN。母版模式需要已有的 Atmos（JOC）音轨，或已配置的 Atmos 编码器。
 
-上图来自一段 0.5 秒的合成测试。输入 12 帧，输出 60 帧，实测 Dolby Vision 8.4 Level 13，逐帧核对 60 份亮度元数据。测试片的第二条音轨是已有的 Atmos，封装前后音频负载哈希一致。可用自己的 JOC 素材[复现测试](#开发与验证)。
+![Windows 桌面实录，显示切换制作目标、素材拖入和玻璃控件折射](docs/desktop/workstation.gif)
+
+[查看完整界面动效 MP4](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/workstation-ui.mp4)
+
+## 原片和 8K120 成片
+
+《Big Buck Bunny》同一段 2.5 秒动画。左边是 640 × 359、24 fps 原片，右边是 7680 × 4320、120 fps 成片。下方为缩小、慢放的 SDR 预览，下载 MP4 可以按原速检查运动和 HDR。
+
+![同一时刻的原片和成片，慢放观察硬切前后的画面](docs/comparison/big-buck-bunny.gif)
+
+[下载原片](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/big-buck-bunny-source.mp4) · [下载 8K120 成片](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/big-buck-bunny-8k120.mp4) · [逐帧核验及复现方法](docs/comparison/README.md)
+
+原片第 24 帧与成片第 120 帧同在 1.000 秒切镜。成片有 300 帧 Dolby Vision 8.4 亮度元数据，保留影片原始 AAC 音轨。动画及界面示例画面 © 2008 Blender Foundation，节选、超分与色调映射由本项目完成。[素材授权与署名](docs/comparison/NOTICE.md)
+
+**细线、遮挡和连续切镜**另有一段带 120 Hz 运动真值的测试片，可查看误差最大的插值帧，并对照两台机器的实测耗时、显存和临时空间。[运动测试与硬件实测](https://github.com/a13718434469/8K-Dolby-Workstation/blob/v3.3.0/docs/comparison-lab/README.md) · [测试原片](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/motion-lab-source.mp4) · [8K120 输出](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/motion-lab-8k120.mp4)
+
+## 开始制作
 
 | 你想做什么 | 从哪里开始 | 得到什么 |
 | --- | --- | --- |
 | 先看自己的素材怎么处理 | `--master-8k120 --plan` | 读取片源后列出目标尺寸、帧率、插帧方式、缩放方式和 Atmos 要求，全程不渲染 |
-| 制作本地 8K120 双杜比母版 | 桌面选择「8K120 双杜比母版（本机）」或用 `--master-8k120` | 杜比视界 8.4、120 或 120000/1001 fps、E-AC-3 JOC 音轨。需要现有 Atmos 或已配置的编码后端 |
+| 制作本地 8K120 双杜比母版 | 桌面选择「8K120 双杜比母版」或用 `--master-8k120` | 杜比视界 8.4、120 或 120000/1001 fps、E-AC-3 JOC 音轨。需要现有 Atmos 或已配置的编码后端 |
 | 制作 B 站投稿文件 | 桌面默认选项或 `--bili-one-click` | 适合的 SDR 按素材补到 48、50 或 60 fps，音频按源文件和可用编码器处理 |
 
 **先试一次。** 电脑上已有 Python 3.10+ 和 FFmpeg 的 `ffprobe` 时，在本版源码目录运行下面的命令。随附的 1 秒示例由 FFmpeg 测试图和正弦音生成，预览只用 Python 标准库，无需下载模型。
@@ -300,7 +316,7 @@ workspace/
 
 程序优先查找 `tools/`，随后查找 `PATH`，AI 模型仍需放在项目目录。自动安装器仅支持 Windows；Linux / macOS 可手动安装相应平台程序与 Python 依赖，使用 CLI。跨平台测试不代表所有桌面环境或驱动都已验收。
 
-- [FFmpeg](https://ffmpeg.org/download.html) / [BtbN Windows builds](https://github.com/BtbN/FFmpeg-Builds/releases)：使用完整新版，需 ffmpeg / ffprobe、libx265、AAC、E-AC-3、`zscale` 和 `lut3d`。重新注入 DV 还需支持 `compression=0` 的 `dovi_rpu` 与 `setts`。
+- [FFmpeg](https://ffmpeg.org/download.html) / [Gyan Windows builds](https://github.com/GyanD/codexffmpeg/releases)：使用完整新版，需 ffmpeg / ffprobe、libx265、AAC、E-AC-3、`zscale` 和 `lut3d`。重新注入 DV 还需支持 `compression=0` 的 `dovi_rpu` 与 `setts`。
 - [Real-ESRGAN Windows v0.2.5.0](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0)：程序与 `models/`。
 - [RIFE ncnn Vulkan 20221029](https://github.com/nihui/rife-ncnn-vulkan/releases/tag/20221029)：程序与 `rife-v4.6/`。
 - [dovi_tool 2.3.4](https://github.com/quietvoid/dovi_tool/releases/tag/2.3.4)：基础安装包含，自动生成/注入 RPU 时需要，保留原片不必重生成 RPU。

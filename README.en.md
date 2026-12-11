@@ -1,12 +1,22 @@
 # 8K Dolby Workstation
 
-[中文文档](README.md)
+Upscale video, interpolate motion and deliver an 8K MP4 with a report of the decoded frame rate, Dolby Vision metadata and audio tracks.
 
-Upscale and interpolate video on Windows, export Dolby Vision Profile 8.4 with a Dolby Atmos soundtrack, and inspect the result in a machine-readable report beside the MP4. The desktop app accepts drag and drop. The CLI uses the same processing code.
+**[Download for Windows x64](https://github.com/a13718434469/8K-Dolby-Workstation/releases/latest/download/8K-Dolby-Workstation-Windows-x64.zip)** · [SHA-256](https://github.com/a13718434469/8K-Dolby-Workstation/releases/latest/download/8K-Dolby-Workstation-Windows-x64.zip.sha256) · [Release v3.3.0](https://github.com/a13718434469/8K-Dolby-Workstation/releases/tag/v3.3.0) · [中文](README.md)
 
-![Desktop result showing 7680×4320 at 120 fps, model scale and verified JOC audio](assets/master120-result.png)
+Extract the entire ZIP and open **B站投稿助手.exe**. Select a delivery target before dropping a video. The 8K120 dual-Dolby master requires an existing Atmos track or a configured Atmos encoder.
 
-This synthetic half-second test started with 12 frames at 24 fps and produced 60 frames at 120 fps. The output signaled Dolby Vision 8.4 Level 13. The pipeline verified all 60 frames of L1 metadata and preserved the encoded payload of the second audio track, an existing E-AC-3 JOC stream.
+![Windows desktop capture of the drop target and refractive controls](docs/desktop/workstation.gif)
+
+[Desktop motion recording](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/workstation-ui.mp4)
+
+## Original and 8K120 output
+
+![Slow-motion comparison of the original Big Buck Bunny excerpt and the 8K120 output](docs/comparison/big-buck-bunny.gif)
+
+The 2.5-second excerpt has 60 source frames and 300 output frames. The cut is at 1.000 seconds in both. The output contains Dolby Vision Profile 8.4 video and the original AAC soundtrack. The animated comparison displays the HLG base layer in SDR. Animation © 2008 Blender Foundation, CC BY 3.0. [Attribution](docs/comparison/NOTICE.md)
+
+[Original clip](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/big-buck-bunny-source.mp4) · [8K120 MP4](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/v3.3.0/big-buck-bunny-8k120.mp4) · [Frame verification](docs/comparison/README.md) · [Motion ground truth and hardware measurements](https://github.com/a13718434469/8K-Dolby-Workstation/blob/v3.3.0/docs/comparison-lab/README.md)
 
 ## Preview your first clip
 
