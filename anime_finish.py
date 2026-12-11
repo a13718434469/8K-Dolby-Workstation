@@ -5,6 +5,7 @@ sampled peak in each detected shot is also measured at full 8K resolution.
 The composer, shot detector, L1 aggregation and bitstream checks are shared
 with the full-resolution workflow.
 """
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -29,6 +30,14 @@ class MeterUnavailable(da.AnalysisError):
     """The GPU measurement path is unavailable; the reference analyzer can run."""
 
 
+@lru_cache(maxsize=4)
+def _filter_file_option(ffmpeg):
+    # FFmpeg 9 removed -filter_script; older builds lack the new file syntax.
+    help_text = subprocess.check_output([ffmpeg, "-hide_banner", "-h", "full"],
+                                        stderr=subprocess.STDOUT, creationflags=da._FLAGS, timeout=15)
+    return "-filter_script:v" if b"-filter_script " in help_text or b"-filter_script[" in help_text else "-/filter:v"
+
+
 def _selected_frames(indices):
     # A balanced expression also supports long programs with thousands of cuts.
     if len(indices) == 1:
@@ -51,7 +60,7 @@ def _measure(ffmpeg, base, dimensions, meter, location, expected, folder, cancel
     graph.write_text(",".join(filters), encoding="ascii")
     cmd = [ffmpeg, "-nostdin", "-v", "error", "-xerror", "-hwaccel", "cuda", "-hwaccel_output_format", "cuda",
            "-extra_hw_frames", "8", "-i", str(base), "-map", "0:v:0", "-an", "-sn", "-dn",
-           "-filter_script:v", str(graph), "-fps_mode", "passthrough", "-threads", "1", "-c:v", "rawvideo",
+           _filter_file_option(ffmpeg), str(graph), "-fps_mode", "passthrough", "-threads", "1", "-c:v", "rawvideo",
            "-pix_fmt", "p010le", "-f", "rawvideo", "-"]
     detector = da.ShotDetector() if indices is None else None
     measurements = []

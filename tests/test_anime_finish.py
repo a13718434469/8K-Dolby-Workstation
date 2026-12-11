@@ -5,7 +5,8 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
-from anime_finish import _highlight_indices, _selected_frames, audio_packet_digest, complete_aac_applicable
+from anime_finish import (_filter_file_option, _highlight_indices, _selected_frames,
+                          audio_packet_digest, complete_aac_applicable)
 
 
 class ShotMeasurementTests(unittest.TestCase):
@@ -24,7 +25,7 @@ class ShotMeasurementTests(unittest.TestCase):
             script = Path(folder) / "timestamps.filter"
             script.write_text(graph, encoding="ascii")
             result = subprocess.check_output(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
-                "color=s=16x16:r=24:d=25", "-filter_script:v", str(script), "-fps_mode", "passthrough",
+                "color=s=16x16:r=24:d=25", _filter_file_option("ffmpeg"), str(script), "-fps_mode", "passthrough",
                 "-f", "framecrc", "-"]).decode("ascii")
         pts = [int(row.split(",")[2]) for row in result.splitlines() if row and not row.startswith("#")]
         self.assertEqual(pts, indices)
