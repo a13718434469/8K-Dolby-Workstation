@@ -2,6 +2,28 @@
 
 用于视频检查、原片保留、高精度转码和可选 AI 增强的本地工作站。桌面与命令行共用处理核心，输出经过解码和格式检查后才保存为正式文件。
 
+## 原片与 8K120 实片对比
+
+左边是 24 fps 原片，右边是 120 fps 成片。两侧同步以 1/5 速度播放。
+
+![Big Buck Bunny 溪流切到小鸟：左边是 24 fps 原片，右边是 120 fps 成片，两侧同步以五分之一速度播放](docs/comparison/big-buck-bunny.gif)
+
+看溪流切到小鸟的瞬间。原片在 **1.000 秒、第 24 帧**切镜，8K120 成片在**同一时刻、第 120 帧**切镜（从 0 计数）。右侧画面转为 SDR 以便浏览器显示。下方 MP4 按正常速度播放。
+
+![同一时刻、同一片鸟脸区域：左边原片使用 Lanczos 放大，右边取自实际 8K120 成片](docs/comparison/bird-detail.png)
+
+第 2.000 秒的同位置局部。左侧将原片裁区用 Lanczos 放大 3 倍，右侧取自 8K 成片并缩到相同显示尺寸。可以对照眼眶、喙缘和羽毛；右侧增加的纹理包含模型推算的细节。
+
+| | 原片节选 | 8K120 成片 |
+| --- | --- | --- |
+| 画面 | 640×359 · 24 fps · SDR | 7680×4320 · 120 fps · Dolby Vision 8.4 |
+| 显示帧数 | 60 帧 / 2.5 秒 | 300 帧 / 2.5 秒 |
+| 声音 | 影片原始 AAC | 复制原始 AAC |
+
+[下载原片](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/demo-8k120-hardcut-v1/big-buck-bunny-source.mp4) · [下载 8K120 成片](https://github.com/a13718434469/8K-Dolby-Workstation/releases/download/demo-8k120-hardcut-v1/big-buck-bunny-8k120.mp4) · [查看生成此片的源码](https://github.com/a13718434469/8K-Dolby-Workstation/tree/demo-8k120-hardcut-v1) · [复现命令与实测数据](docs/comparison/README.md)
+
+*Big Buck Bunny* (c) copyright 2008, Blender Foundation / www.bigbuckbunny.org。画面经过节选、插帧、超分与 HDR 重制。[原作授权及署名](docs/comparison/NOTICE.md) · [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)
+
 桌面默认目标为 **Dolby Vision 8.4 + Dolby Atmos 双杜比成片**：合规画面和已有 E-AC-3 JOC 音轨优先保留；其他画面自动制作 HLG / 8.4，普通音轨先制作空间 PCM 母版，再调用已配置的 DEE 或 AWS MediaConvert 编码真正的 JOC。缺少音轨、编码器或真实 Atmos 证据时提前报错，不能以 AAC / 普通 E-AC-3 替代双杜比成功结果。首次配置见 [Atmos 安装与验收](ATMOS_SETUP.md)。
 
 **2.4 验证状态：**音频母版、后端接入、严格质检、取消恢复和界面流程已经实现并完成本地回归；开发环境尚未配置可运行的授权 DEE 或 AWS 编码账户，**普通 PCM → 真正 JOC 尚未实跑，B站双标也尚未验收**。预制 Atmos 夹具证明的是保留、适配与校验，不代替新 Atmos 编码测试。本轮没有上传媒体、创建收费云任务或代用户发布投稿。
